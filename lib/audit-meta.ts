@@ -51,6 +51,7 @@ export const ACTIONS: Record<string, ActionMeta> = {
   "integration.reprocess": A("integration", "Date păstrate reluate", "Reluare date"),
   "integration.kept_clear": A("integration", "Date păstrate curățate", "Date curățate", "warn"),
   "integration.counters_reset": A("integration", "Contoare de continuitate resetate", "Contoare resetate", "warn"),
+  "integration.channels_reset": A("integration", "Comparația canalelor MQTT / HTTP resetată", "Canale resetate", "warn"),
   "notify.subscribe": A("notifications", "Notificări pornite pe un dispozitiv", "Notificări pornite"),
   "notify.unsubscribe": A("notifications", "Notificări oprite pe un dispozitiv", "Notificări oprite"),
   "notify.test": A("notifications", "Notificare de probă trimisă", "Notificare de probă"),

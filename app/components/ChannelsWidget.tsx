@@ -73,6 +73,18 @@ export default function ChannelsWidget() {
     return () => { clearTimeout(t0); clearInterval(id); };
   }, [loadGaps]);
 
+  const reset = async () => {
+    if (!window.confirm("Resetezi comparația? Cifrele se numără de la zero, de acum, iar mesajele salvate de pe un singur canal se șterg. Mesajele deja primite NU se șterg din aplicație, iar dublurile se recunosc în continuare.")) return;
+    try {
+      const res = await fetch("/api/integration/channels", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reset: true }) });
+      if (!res.ok) { const j = (await res.json().catch(() => ({}))) as { error?: string }; setErr(j.error ?? "Nu am putut reseta comparația."); return; }
+      setErr(null); setRows([]); setPage(null); setOpen(null);
+      const r2 = await fetch(`/api/integration/channels?hours=${hours}`, { cache: "no-store" });
+      if (r2.ok) setR((await r2.json()) as ChannelReport);
+      void loadGaps(0, true);
+    } catch { setErr("Nu am putut reseta comparația."); }
+  };
+
   const show = async (key: string) => {
     if (open?.key === key) { setOpen(null); return; }
     setOpen({ key, text: null });
@@ -97,9 +109,12 @@ export default function ChannelsWidget() {
           <h3>Comparație canale: MQTT / HTTP</h3>
           <p>Cifrele sunt permanente (pe oră, 90 de zile). Mesajele rămase pe un singur canal se salvează cu tot conținutul și se pot citi mai jos. Un uplink se socotește pe un singur canal după {r ? r.settleMinutes.toLocaleString("ro-RO") : "10"} minute fără să fi sosit și pe celălalt.</p>
         </div>
-        <select className="select" aria-label="Perioada" value={hours} onChange={(e) => setHours(Number(e.target.value))} style={{ height: 34, width: 190 }}>
-          {HOURS.map(([h, l]) => <option key={h} value={h}>{l}</option>)}
-        </select>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <select className="select" aria-label="Perioada" value={hours} onChange={(e) => setHours(Number(e.target.value))} style={{ height: 34, width: 190 }}>
+            {HOURS.map(([h, l]) => <option key={h} value={h}>{l}</option>)}
+          </select>
+          <button type="button" className="btn btn-sm" onClick={() => void reset()} title="Începe numărătoarea de la zero, de acum (șterge și mesajele salvate de pe un singur canal)">Resetează comparația</button>
+        </div>
       </header>
       {err && <p className="form-error" role="alert">{err}</p>}
       <div className="stats auto" style={{ marginBottom: 8 }}>
@@ -111,7 +126,7 @@ export default function ChannelsWidget() {
         <div className="stat"><div className="k">A primit HTTP</div><div className="v">{r ? pct(r.httpPct) : "—"}</div></div>
       </div>
       <p className="cell-sub" style={{ whiteSpace: "normal", margin: "4px 0" }}>
-        <b>{verdict}</b> {r && `Ultimul mesaj: MQTT ${when(r.lastMqtt)} · HTTP ${when(r.lastHttp)}`}
+        <b>{verdict}</b> {r && `Ultimul mesaj: MQTT ${when(r.lastMqtt)} · HTTP ${when(r.lastHttp)}`}{r?.resetAt ? ` · Numărat de la ${when(r.resetAt)} (resetare)` : ""}
       </p>
       {r && (r.lastHttp === null || r.lastMqtt === null) && (
         <p className="gwf-note">

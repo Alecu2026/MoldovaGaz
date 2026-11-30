@@ -38,7 +38,7 @@ type State = {
   received: number; rejected: number; kept: number; processed: number; created: number; updated: number; unchanged: number; dead: number; busy: number;
   /** mesaje primite pe canale (după rută / antet / format) și uplink-uri primite a doua oară (celălalt canal sau reîncercate): salvate în evidență, neprelucrate încă o dată */
   rxMqtt: number; rxHttp: number; duplicates: number;
-  sec: Map<number, { rx: number; ok: number }>; events: Ev[]; lastBatch: { n: number; ms: number; at: number } | null; batchMs: number[];
+  sec: Map<number, { rx: number; ok: number; mq: number; ht: number }>; events: Ev[]; lastBatch: { n: number; ms: number; at: number } | null; batchMs: number[];
   depth: { at: number; n: number }; maps: { gen: string; n: number; names: Map<string, string>; euis: Map<string, string>; keys: Map<string, string | null> } | null; indexed: boolean;
 };
 const g = globalThis as unknown as { __integ?: State };
@@ -53,7 +53,7 @@ const bucket = (s: State, now: number) => {
   const k = Math.floor(now / 1000);
   let b = s.sec.get(k);
   if (!b) {
-    b = { rx: 0, ok: 0 };
+    b = { rx: 0, ok: 0, mq: 0, ht: 0 };
     s.sec.set(k, b);
     if (s.sec.size > 180) for (const x of s.sec.keys()) if (x < k - 150) s.sec.delete(x);
   }
@@ -140,6 +140,8 @@ export async function accept(items: unknown[], channel: Channel | null = null): 
   for (const it of items) if ((channel ?? (typeof it === "object" && it !== null && !Array.isArray(it) ? uplinkVia(it as Record<string, unknown>) : "mqtt")) === "http") nHttp++;
   s.rxHttp += nHttp;
   s.rxMqtt += items.length - nHttp;
+  b.ht += nHttp;
+  b.mq += items.length - nHttp;
   const kept: { at: number; reason: string; raw: unknown; truncated?: true }[] = [];
   const parsed: { msg: IntegrationMsg; raw: unknown }[] = [];
   for (const it of items) {
@@ -386,7 +388,8 @@ export function startIntegrationWorker(): void {
 export type IntegrationStats = {
   enabled: boolean; startedWorker: boolean; depth: number; oldestAgeMs: number | null; lastError: string | null;
   totals: { received: number; kept: number; rejected: number; processed: number; created: number; updated: number; unchanged: number; dead: number; busy: number; rxMqtt: number; rxHttp: number; duplicates: number };
-  perSecond: { rx: number[]; ok: number[] }; rateRx10: number; rateOk10: number;
+  /** mesaje primite pe secundă, în total și pe canale (MQTT / HTTP), ultimele 60 de secunde */
+  perSecond: { rx: number[]; ok: number[]; mqtt: number[]; http: number[] }; rateRx10: number; rateOk10: number; rateMqtt10: number; rateHttp10: number;
   lastBatch: { n: number; ms: number; at: number } | null; batchP50: number | null; batchP95: number | null;
   events: Ev[]; maxInbox: number; deadCount: number; keptCount: number;
 };
@@ -395,11 +398,13 @@ export async function integrationStats(): Promise<IntegrationStats> {
   const inbox = await col<InboxDoc>(INBOX);
   const [n, oldest, deadCount, keptCount] = await Promise.all([inbox.estimatedDocumentCount(), inbox.find({}, { projection: { at: 1 } }).sort({ _id: 1 }).limit(1).next(), (await col<Document>(DEAD)).estimatedDocumentCount(), (await col<Document>(RAW)).estimatedDocumentCount()]);
   const nowK = Math.floor(Date.now() / 1000);
-  const rx: number[] = [], ok: number[] = [];
+  const rx: number[] = [], ok: number[] = [], mqtt: number[] = [], http: number[] = [];
   for (let k = nowK - 59; k <= nowK; k++) {
     const b = s.sec.get(k);
     rx.push(b?.rx ?? 0);
     ok.push(b?.ok ?? 0);
+    mqtt.push(b?.mq ?? 0);
+    http.push(b?.ht ?? 0);
   }
   const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
   const sorted = [...s.batchMs].sort((a, b) => a - b);
@@ -407,7 +412,8 @@ export async function integrationStats(): Promise<IntegrationStats> {
   return {
     enabled: (process.env.INTEGRATION_TOKEN ?? "").trim().length >= 24, startedWorker: s.started, depth: n, oldestAgeMs: oldest?.at ? Date.now() - oldest.at : null, lastError: s.lastError,
     totals: { received: s.received, kept: s.kept, rejected: s.rejected, processed: s.processed, created: s.created, updated: s.updated, unchanged: s.unchanged, dead: s.dead, busy: s.busy, rxMqtt: s.rxMqtt, rxHttp: s.rxHttp, duplicates: s.duplicates },
-    perSecond: { rx, ok }, rateRx10: Math.round((sum(rx.slice(-10)) / 10) * 10) / 10, rateOk10: Math.round((sum(ok.slice(-10)) / 10) * 10) / 10,
+    perSecond: { rx, ok, mqtt, http }, rateRx10: Math.round((sum(rx.slice(-10)) / 10) * 10) / 10, rateOk10: Math.round((sum(ok.slice(-10)) / 10) * 10) / 10,
+    rateMqtt10: Math.round((sum(mqtt.slice(-10)) / 10) * 10) / 10, rateHttp10: Math.round((sum(http.slice(-10)) / 10) * 10) / 10,
     lastBatch: s.lastBatch, batchP50: pct(0.5), batchP95: pct(0.95), events: s.events.slice(-40).reverse(), maxInbox: MAX_INBOX, deadCount, keptCount,
   };
 }

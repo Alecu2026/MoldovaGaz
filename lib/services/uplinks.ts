@@ -77,6 +77,7 @@ export async function trackUplinks(items: UplinkTrack[], now: number): Promise<v
 }
 
 let settling = false;
+let resetting = false;
 export type SettleResult = { closed: number; both: number; onlyMqtt: number; onlyHttp: number; archived: number; capped: boolean };
 /**
  * «Închide» uplink-urile al căror timp de așteptare a trecut: le numără în contoarele permanente pe oră și salvează (cu conținut) pe cele rămase pe un singur canal. Se rulează la un minut din
@@ -84,7 +85,7 @@ export type SettleResult = { closed: number; both: number; onlyMqtt: number; onl
  */
 export async function settleUplinks(now: number = Date.now()): Promise<SettleResult> {
   const res: SettleResult = { closed: 0, both: 0, onlyMqtt: 0, onlyHttp: 0, archived: 0, capped: false };
-  if (settling) return res;
+  if (settling || resetting) return res;
   settling = true;
   try {
     await ensureIndexes();
@@ -141,6 +142,8 @@ export type ChannelReport = {
   pending: number;
   /** contoarele cu cele mai multe diferențe în perioadă */
   byDevice: { name: string; onlyMqtt: number; onlyHttp: number }[];
+  /** de când se numără (momentul ultimei resetări), null = de la început */
+  resetAt: number | null;
   /** setările de păstrare, pentru afișare */
   settleMinutes: number; gapsDays: number; gapsMax: number; gapsStored: number;
 };
@@ -167,13 +170,14 @@ export async function channelReport(hours: number): Promise<ChannelReport> {
   if (hit && Date.now() - hit.at < 5000) return hit.v;
   const now = Date.now(), since = now - h * 3_600_000;
   const [cs, gp, up] = await Promise.all([col<Document>(CSTATS), col<Document>(GAPS), col<Document>(UPLINKS)]);
-  const [rows, last, pending, stored, names, perDev] = await Promise.all([
+  const [rows, last, pending, stored, names, perDev, rst] = await Promise.all([
     cs.find({ _id: { $gte: hourStart(since) as never } }).toArray(),
     cs.findOne({ _id: "last" as never }),
     up.countDocuments({ open: true }),
     gp.estimatedDocumentCount(),
     namesByEui(),
     gp.aggregate([{ $match: { fa: { $gte: since } } }, { $group: { _id: { eui: "$eui", missing: "$missing" }, n: { $sum: 1 }, dn: { $first: "$dn" } } }], { allowDiskUse: true }).toArray(),
+    cs.findOne({ _id: "reset" as never }),
   ]);
   let both = 0, onlyMqtt = 0, onlyHttp = 0;
   for (const r of rows) if (typeof r._id === "number") { both += Number(r.both) || 0; onlyMqtt += Number(r.mqtt) || 0; onlyHttp += Number(r.http) || 0; }
@@ -190,11 +194,31 @@ export async function channelReport(hours: number): Promise<ChannelReport> {
     mqttPct: total ? Math.round(((both + onlyMqtt) / total) * 1000) / 10 : null,
     httpPct: total ? Math.round(((both + onlyHttp) / total) * 1000) / 10 : null,
     lastMqtt: typeof last?.mqtt === "number" ? last.mqtt : null, lastHttp: typeof last?.http === "number" ? last.http : null,
+    resetAt: typeof rst?.at === "number" ? rst.at : null,
     pending, byDevice: [...dev.values()].sort((a, b) => b.onlyMqtt + b.onlyHttp - (a.onlyMqtt + a.onlyHttp)).slice(0, 10),
     settleMinutes: Math.round((SETTLE_MS / 60_000) * 100) / 100, gapsDays: GAPS_DAYS, gapsMax: GAPS_MAX, gapsStored: stored,
   };
   cache.set(h, { at: Date.now(), v });
   return v;
+}
+
+/**
+ * «Resetează comparația»: se numără de la zero, de acum. Șterge contoarele pe oră și arhiva mesajelor de pe un singur canal; uplink-urile încă «deschise» se închid FĂRĂ să se numere
+ * (altfel ce a venit înainte de resetare s-ar număra după ea). Evidența scurtă a uplink-urilor RĂMÂNE: dublurile se recunosc în continuare și nu se prelucrează de două ori.
+ */
+export async function resetChannels(now: number = Date.now()): Promise<{ stats: number; gaps: number; closed: number }> {
+  resetting = true;
+  try {
+    for (let i = 0; i < 100 && settling; i++) await new Promise((r) => setTimeout(r, 100)); // o închidere în curs se termină întâi
+    await ensureIndexes();
+    const [u, gp, cs] = await Promise.all([col<Document>(UPLINKS), col<Document>(GAPS), col<Document>(CSTATS)]);
+    const [g, s, c] = await Promise.all([gp.deleteMany({}), cs.deleteMany({}), u.updateMany({ open: true }, { $unset: { open: "", raw: "", gw: "", rssi: "", dn: "" } })]);
+    await cs.insertOne({ _id: "reset" as never, at: now });
+    cache.clear();
+    return { stats: s.deletedCount, gaps: g.deletedCount, closed: c.modifiedCount };
+  } finally {
+    resetting = false;
+  }
 }
 
 export type GapRow = { key: string; name: string; eui: string; fcnt: number; /** ora mesajului (de la contor / rețea) */ t: number; /** ora la care a venit pe canalul care l-a primit */ at: number; /** întârzierea: sosire − ora mesajului (ms) */ delay: number; /** canalul care l-a primit */ had: Channel; /** canalul de pe care lipsește */ missing: Channel; gw: string[]; rssi: number | null };

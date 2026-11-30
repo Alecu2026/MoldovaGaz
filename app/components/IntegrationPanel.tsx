@@ -124,13 +124,16 @@ export default function IntegrationPanel({ can }: { can: Can }) {
     }
   };
 
-  const bars: Bar[] = (s?.perSecond.rx ?? Array(60).fill(0)).map((v, i) => ({ label: `acum ${59 - i} s`, axis: i % 10 === 0 ? `−${59 - i} s` : "", value: v, ghost: 0 }));
+  const perSec = (a: number[] | undefined): Bar[] => (a ?? Array(60).fill(0)).map((v, i) => ({ label: `acum ${59 - i} s`, axis: i % 10 === 0 ? `−${59 - i} s` : "", value: v, ghost: 0 }));
+  const bars = perSec(s?.perSecond.rx), barsMqtt = perSec(s?.perSecond.mqtt), barsHttp = perSec(s?.perSecond.http);
   const lagBad = !!s && s.oldestAgeMs !== null && s.oldestAgeMs > 30_000;
 
   return (
     <div className="page" style={{ overflow: "auto" }}>
       <section className="stats auto" aria-label="Stare" aria-live="polite">
-        <div className="stat"><div className="k">Primite / secundă</div><div className="v">{s ? nf.format(s.rateRx10) : "—"}</div><div className="s">media ultimelor 10 s</div></div>
+        <div className="stat"><div className="k">Primite / secundă (total)</div><div className="v">{s ? nf.format(s.rateRx10) : "—"}</div><div className="s">MQTT + HTTP · media ultimelor 10 s</div></div>
+        <div className="stat"><div className="k">Primite pe MQTT / secundă</div><div className="v">{s ? nf.format(s.rateMqtt10) : "—"}</div><div className="s">media ultimelor 10 s</div></div>
+        <div className="stat"><div className="k">Primite pe HTTP / secundă</div><div className="v">{s ? nf.format(s.rateHttp10) : "—"}</div><div className="s">media ultimelor 10 s</div></div>
         <div className="stat"><div className="k">Salvate / secundă</div><div className="v">{s ? nf.format(s.rateOk10) : "—"}</div><div className="s">media ultimelor 10 s</div></div>
         <div className={`stat ${s && s.depth > 1000 ? "alert" : ""}`}><div className="k">În cutia de intrare</div><div className="v">{s ? nf.format(s.depth) : "—"}</div><div className="s">{s ? `cel mai vechi: ${age(s.oldestAgeMs)} · limita ${nf.format(s.maxInbox)}` : " "}</div></div>
         <div className="stat"><div className="k">Ultimul pachet aplicat</div><div className="v">{s?.lastBatch ? `${nf.format(s.lastBatch.n)}` : "—"}</div><div className="s">{s?.lastBatch ? `${s.lastBatch.ms} ms · ${clock(s.lastBatch.at)}` : "încă niciunul"}</div></div>
@@ -173,9 +176,14 @@ export default function IntegrationPanel({ can }: { can: Can }) {
           { id: "rate", title: "Ritm: mesaje pe secundă", node: (
             <Widget key="rate" id="rate" defaultH={0} minH={160} ariaLabel="Ritm">
                 <header className="card-h"><div><h3>Mesaje primite pe secundă</h3><p>ultimele 60 de secunde (de la acest proces)</p></div></header>
-                <ColumnChart unit="mesaje" bars={bars} ariaLabel="Mesaje primite pe secundă în ultimul minut" height={140} labelWidth={44} />
+                <p className="cell-sub" style={{ margin: "0 0 2px" }}>Total (MQTT + HTTP)</p>
+                <ColumnChart unit="mesaje" bars={bars} ariaLabel="Mesaje primite pe secundă în ultimul minut, în total" height={110} labelWidth={44} />
+                <p className="cell-sub" style={{ margin: "8px 0 2px" }}>Pe MQTT</p>
+                <ColumnChart unit="mesaje" bars={barsMqtt} ariaLabel="Mesaje primite pe secundă pe MQTT în ultimul minut" height={90} labelWidth={44} />
+                <p className="cell-sub" style={{ margin: "8px 0 2px" }}>Pe HTTP</p>
+                <ColumnChart unit="mesaje" bars={barsHttp} ariaLabel="Mesaje primite pe secundă pe HTTP în ultimul minut" height={90} labelWidth={44} />
                 <p className="cell-sub" style={{ margin: "6px 0 0", whiteSpace: "normal" }}>
-                  De la pornirea procesului: {s ? `${nf.format(s.totals.received)} primite · ${nf.format(s.totals.kept)} păstrate pentru procesare ulterioară · ${nf.format(s.totals.processed)} aplicate (${nf.format(s.totals.created)} contoare noi, ${nf.format(s.totals.updated)} actualizate, ${nf.format(s.totals.unchanged)} fără schimbări) · ${nf.format(s.totals.busy)} refuzate din cauza cutiei pline` : "—"}.
+                  De la pornirea procesului: {s ? `${nf.format(s.totals.received)} primite (${nf.format(s.totals.rxMqtt)} pe MQTT, ${nf.format(s.totals.rxHttp)} pe HTTP, ${nf.format(s.totals.duplicates)} dubluri recunoscute) · ${nf.format(s.totals.kept)} păstrate pentru procesare ulterioară · ${nf.format(s.totals.processed)} aplicate (${nf.format(s.totals.created)} contoare noi, ${nf.format(s.totals.updated)} actualizate, ${nf.format(s.totals.unchanged)} fără schimbări) · ${nf.format(s.totals.busy)} refuzate din cauza cutiei pline` : "—"}.
                 </p>
             </Widget>
           ) },
