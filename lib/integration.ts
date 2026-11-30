@@ -39,6 +39,8 @@ export type IntegrationMsg = {
   pulse?: { t: number; v: number } | null;
   /** contorul de cadre LoRaWAN al uplink-ului: un mesaj cu fCnt mai mic decât cel deja primit e vechi și nu are voie să dea valorile înapoi */
   fcnt?: number | null;
+  /** canalul după formă: «http» = integrarea HTTP a ChirpStack (objectJSON / devEUI în base64), «mqtt» = JSON-ul trimis de Node-RED */
+  via?: "mqtt" | "http";
 };
 export type Parsed = { ok: true; msg: IntegrationMsg } | { ok: false; error: string };
 

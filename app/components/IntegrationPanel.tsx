@@ -7,6 +7,7 @@ import type { IntegrationDevices, IntegrationStats } from "@/lib/services/integr
 import { ColumnChart, type Bar } from "./charts/primitives";
 import KeptBrowser from "./KeptBrowser";
 import SeenBrowser from "./SeenBrowser";
+import ChannelsWidget from "./ChannelsWidget";
 import ExpandButton, { useExpand } from "./Expand";
 import Board from "./Board";
 import Widget from "./Widget";
@@ -163,7 +164,9 @@ export default function IntegrationPanel({ can }: { can: Can }) {
 
       # se poate trimite orice (obiect, listă, text), cel mult 8 MB; corpul poate fi comprimat: Content-Encoding: gzip
       # contorul se identifică prin "id" (UUID), "tb.name" sau "attrs.devEUI"
-      # răspuns: { "received": 1, "accepted": 1, "kept": 0 }  (accepted = se aplică pe contoare · kept = păstrat pentru procesare ulterioară)
+      # răspuns: { "received": 1, "accepted": 1, "kept": 0 }  (accepted = salvat · kept = păstrat pentru procesare ulterioară · duplicates = uplink primit deja, neprelucrat încă o dată)
+      # canale: aceeași cerere se poate trimite și la ${origin}/api/integration/mqtt (Node-RED / MQTT) și la ${origin}/api/integration/http (integrarea HTTP a ChirpStack);
+      # un uplink primit pe ambele canale se prelucrează o singură dată, iar «Comparație canale» arată ce lipsește de pe fiecare
       # 401 token greșit (cu motivul)   ·   503 ocupat (Retry-After): reîncearcă`}</pre>
             </Widget>
           ) },
@@ -242,6 +245,7 @@ export default function IntegrationPanel({ can }: { can: Can }) {
               )}
             </Widget>
           ) },
+          { id: "channels", title: "Comparație canale: MQTT / HTTP", node: <ChannelsWidget key="channels" /> },
           { id: "seen", title: "De la care contoare vin datele", node: <SeenBrowser key="seen" /> },
           { id: "kept", title: "Toate datele păstrate", node: <KeptBrowser key="kept" canClear={can.delete} /> },
           { id: "keptdev", title: "Păstrate, pe dispozitiv", node: (

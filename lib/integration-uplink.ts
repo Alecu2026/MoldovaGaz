@@ -28,8 +28,41 @@ export function normTs(x: unknown): number | null {
 
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 
+/** 8 octeți în base64 (12 caractere, cu un «=») → 16 cifre hex; 16 cifre hex rămân hex (litere mici). Altceva ⇒ null. Integrarea HTTP a ChirpStack trimite devEUI și gatewayID în base64. */
+export function euiOf(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const t = v.trim();
+  if (/^[0-9a-f]{16}$/i.test(t)) return t.toLowerCase();
+  if (/^[A-Za-z0-9+/]{11}=$/.test(t)) {
+    const b = Buffer.from(t, "base64");
+    return b.length === 8 ? b.toString("hex") : null;
+  }
+  return null;
+}
+
+/** Id-ul unei antene (gatewayID): base64 de 8 octeți → hex (ca pe MQTT, ca aceeași antenă să fie una singură pe ambele canale); orice altceva rămâne cum e. */
+export const hexId = (v: string): string => euiOf(v) ?? v;
+
+/** Obiectul decodat al uplink-ului: `object` (MQTT) sau `objectJSON` (integrarea HTTP a ChirpStack: același obiect, ca text JSON). */
+export function objectOf(x: Record<string, unknown>): Record<string, unknown> {
+  if (isObj(x.object)) return x.object;
+  if (typeof x.objectJSON === "string" && x.objectJSON.length <= 100_000) {
+    try {
+      const o: unknown = JSON.parse(x.objectJSON);
+      if (isObj(o)) return o;
+    } catch {
+      /* text care nu e JSON: se ignoră */
+    }
+  }
+  return {};
+}
+
+/** Canalul uplink-ului după format: integrarea HTTP are `objectJSON` și devEUI / gatewayID în base64; JSON-ul din MQTT are devEUI hex. */
+export const uplinkVia = (x: Record<string, unknown>): "mqtt" | "http" =>
+  typeof x.objectJSON === "string" || (typeof x.devEUI === "string" && !/^[0-9a-f]{16}$/i.test(x.devEUI.trim())) ? "http" : "mqtt";
+
 export const looksLikeUplink = (x: unknown): x is Record<string, unknown> =>
-  isObj(x) && typeof x.devEUI === "string" && (isObj(x.object) || Array.isArray(x.rxInfo)) && x.tel === undefined && x.tb === undefined;
+  isObj(x) && typeof x.devEUI === "string" && (isObj(x.object) || typeof x.objectJSON === "string" || Array.isArray(x.rxInfo)) && x.tel === undefined && x.tb === undefined;
 
 const EVENT_META = new Set(["applicationID", "applicationName", "deviceName", "devEUI", "devAddr", "deviceProfileName", "tags", "time", "publishedAt", "timestamp"]);
 
@@ -38,13 +71,13 @@ const EVENT_META = new Set(["applicationID", "applicationName", "deviceName", "d
  * au devEUI și câmpuri simple, dar nu au nici `object`, nici `rxInfo`, nici forma documentului de contor.
  */
 export const looksLikeEvent = (x: unknown): x is Record<string, unknown> =>
-  isObj(x) && typeof x.devEUI === "string" && /^[0-9a-f]{16}$/i.test(x.devEUI.trim()) && x.object === undefined && x.rxInfo === undefined && x.tel === undefined && x.tb === undefined && x.attrs === undefined &&
+  isObj(x) && typeof x.devEUI === "string" && euiOf(x.devEUI) !== null && x.object === undefined && x.objectJSON === undefined && x.rxInfo === undefined && x.tel === undefined && x.tb === undefined && x.attrs === undefined &&
   Object.keys(x).some((k) => !EVENT_META.has(k));
 
 /** Eveniment → telemetrie simplă (margin, batteryLevel, …; type / error ⇒ evType / evError). Nu atinge volumul și nu schimbă starea „activ” (nu e un mesaj al contorului). */
 export function eventToMsg(x: Record<string, unknown>, now: number = Date.now()): Parsed {
-  const eui = String(x.devEUI ?? "").trim().toLowerCase();
-  if (!/^[0-9a-f]{16}$/.test(eui)) return { ok: false, error: "eveniment: devEUI invalid (se așteaptă 16 cifre hexazecimale)" };
+  const eui = euiOf(x.devEUI);
+  if (!eui) return { ok: false, error: "eveniment: devEUI invalid (se așteaptă 16 cifre hexazecimale sau 8 octeți în base64)" };
   const t = Math.min(now, normTs(x.time ?? x.publishedAt ?? x.timestamp) ?? now);
   const tel: IntegrationMsg["tel"] = {};
   for (const [k, v] of Object.entries(x)) {
@@ -68,9 +101,9 @@ export function nameKey(name: string | null | undefined): string | null {
 const num = (x: unknown): number | null => (typeof x === "number" && Number.isFinite(x) ? x : typeof x === "string" && x.trim() !== "" && Number.isFinite(Number(x)) ? Number(x) : null);
 
 export function uplinkToMsg(x: Record<string, unknown>, now: number = Date.now()): Parsed {
-  const euiRaw = String(x.devEUI ?? "").trim().toLowerCase();
-  if (!/^[0-9a-f]{16}$/.test(euiRaw)) return { ok: false, error: "uplink: devEUI invalid (se așteaptă 16 cifre hexazecimale)" };
-  const obj = isObj(x.object) ? x.object : {};
+  const euiRaw = euiOf(x.devEUI);
+  if (!euiRaw) return { ok: false, error: "uplink: devEUI invalid (se așteaptă 16 cifre hexazecimale sau 8 octeți în base64)" };
+  const obj = objectOf(x);
   const t = normTs(obj.decodeTime) ?? now;
   if (t > now + 36 * 3_600_000) return { ok: false, error: "uplink: decodeTime în viitor" };
   const rx = Array.isArray(x.rxInfo) && isObj(x.rxInfo[0]) ? (x.rxInfo[0] as Record<string, unknown>) : null;
@@ -123,7 +156,7 @@ export function uplinkToMsg(x: Record<string, unknown>, now: number = Date.now()
   const gws = gatewaysOf(x.rxInfo);
   return {
     ok: true,
-    msg: { id: null, name: null, eui: euiRaw, nameKey: nameKey(dev), tb: {}, bill: null, attrs, tel, pulse: pulse !== null ? { t, v: pulse } : null, fcnt: fCnt, ...(gws.length ? { gws } : {}) },
+    msg: { id: null, name: null, eui: euiRaw, nameKey: nameKey(dev), tb: {}, bill: null, attrs, tel, pulse: pulse !== null ? { t, v: pulse } : null, fcnt: fCnt, via: uplinkVia(x), ...(gws.length ? { gws } : {}) },
   };
 }
 
@@ -141,7 +174,7 @@ export function gatewaysOf(rxInfo: unknown): GwHit[] {
     if (!isObj(r)) continue;
     const name = typeof r.name === "string" ? r.name.trim().slice(0, 80) : "";
     const rawId = typeof r.gatewayID === "string" ? r.gatewayID : typeof r.gatewayId === "string" ? r.gatewayId : "";
-    const id = (rawId || name).trim().slice(0, 80);
+    const id = (rawId ? hexId(rawId) : name).trim().slice(0, 80);
     if (!id || id.includes("$") || id.includes(".")) continue;
     const loc = isObj(r.location) ? r.location : null;
     const pos = loc ? gwPosition(loc.latitude, loc.longitude) : null;
