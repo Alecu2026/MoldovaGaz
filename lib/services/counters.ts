@@ -1,6 +1,6 @@
 import "server-only";
 import type { Document } from "mongodb";
-import { counterOf, lostOf, newStream, observe, summarize, type CStream, type PrevRun } from "../integration-counter";
+import { countersOf, lostOf, newStream, observe, summarize, type CStream, type PrevRun } from "../integration-counter";
 import { col } from "../mongo";
 
 /**
@@ -26,7 +26,7 @@ async function streams(): Promise<Map<string, CStream>> {
 
 /** Înregistrează numerele din mesajele tocmai salvate. Aruncă dacă starea nu se poate salva. */
 export async function trackCounters(items: unknown[], now: number): Promise<void> {
-  const found = items.map(counterOf).filter((x): x is NonNullable<ReturnType<typeof counterOf>> => x !== null);
+  const found = items.flatMap(countersOf); // fiecare număr al mesajului (msg_counter, msg_mg_http_counter…) e un flux independent
   if (!found.length) return;
   const map = await streams();
   const touched = new Set<string>();

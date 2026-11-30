@@ -34,26 +34,70 @@ export type PrevRun = { first: number; max: number; received: number; lost: numb
 
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
 
-/** Numărul și fluxul unui mesaj, sau null dacă mesajul nu are număr. */
-export function counterOf(item: unknown): { stream: string; field: string; value: number } | null {
-  if (!isObj(item)) return null;
+type Found = { stream: string; field: string; value: number };
+/** Câmpurile «msg…counter» (msg_counter, msg_mg_http_counter, msg_mqtt_counter…): fiecare e un contor ÎN SINE, urmărit INDEPENDENT (de ex. unul pentru calea MQTT, altul pentru calea HTTP). */
+const MSG_COUNTER = /^msg[a-z0-9]*counter$/;
+const normKey = (k: string) => k.toLowerCase().replace(/[_-]/g, "");
+
+/** Locurile în care se caută câmpul: rădăcina, apoi `object`, obiectul din `objectJSON` (integrarea HTTP a ChirpStack îl trimite ca text) și `data`. */
+function placesOf(item: Record<string, unknown>): Record<string, unknown>[] {
   const places: Record<string, unknown>[] = [item];
   for (const k of ["object", "data"]) if (isObj(item[k])) places.push(item[k] as Record<string, unknown>);
+  if (typeof item.objectJSON === "string" && item.objectJSON.length <= 100_000) {
+    try { const o: unknown = JSON.parse(item.objectJSON); if (isObj(o)) places.push(o); } catch { /* text care nu e JSON: se ignoră */ }
+  }
+  return places;
+}
+const valueOf = (v: unknown): number | null => {
+  const n = typeof v === "number" ? v : typeof v === "string" && /^\d{1,15}$/.test(v.trim()) ? Number(v) : NaN;
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+};
+function baseStream(item: Record<string, unknown>): string {
+  let stream = "implicit";
+  for (const sf of STREAM_FIELDS) {
+    const sv = item[sf];
+    if (typeof sv === "string" && sv.trim()) { stream = sv.trim().slice(0, 80); break; }
+  }
+  return stream.includes("$") || stream.includes(".") ? stream.replace(/[$.]/g, "_") : stream;
+}
+
+/**
+ * TOATE numerele unui mesaj, fiecare ca flux independent:
+ *  - câmpurile «msg…counter»: `msg_counter` rămâne pe fluxul expeditorului (ca până acum), iar celelalte (ex. `msg_mg_http_counter`) primesc fluxul lor
+ *    («<flux>:mg_http»), deci cele două numărători nu se amestecă; un mesaj poate avea mai multe (fiecare se numără separat);
+ *  - dacă mesajul nu are niciun câmp «msg…counter», se caută primul dintre counter / cnt / seq / … (ca înainte).
+ * Rădăcina mesajului are prioritate asupra `object` / `data` pentru același câmp.
+ */
+export function countersOf(item: unknown): Found[] {
+  if (!isObj(item)) return [];
+  const places = placesOf(item), base = baseStream(item);
+  const out: Found[] = [], seen = new Set<string>();
   for (const p of places) {
     for (const [k, v] of Object.entries(p)) {
-      if (!FIELD_KEYS.has(k.toLowerCase().replace(/[_-]/g, ""))) continue;
-      const n = typeof v === "number" ? v : typeof v === "string" && /^\d{1,15}$/.test(v.trim()) ? Number(v) : NaN;
-      if (!Number.isSafeInteger(n) || n < 0) continue;
-      let stream = "implicit";
-      for (const sf of STREAM_FIELDS) {
-        const sv = item[sf];
-        if (typeof sv === "string" && sv.trim()) { stream = sv.trim().slice(0, 80); break; }
-      }
-      if (stream.includes("$") || stream.includes(".")) stream = stream.replace(/[$.]/g, "_");
-      return { stream, field: k, value: n };
+      const n = normKey(k);
+      if (!MSG_COUNTER.test(n) || seen.has(n)) continue;
+      const value = valueOf(v);
+      if (value === null) continue;
+      seen.add(n);
+      const short = n === "msgcounter" ? "" : k.toLowerCase().replace(/^msg[_-]?/, "").replace(/[_-]?counter$/, "").replace(/[^a-z0-9_]/g, "_").slice(0, 40) || n;
+      out.push({ stream: short ? `${base}:${short}` : base, field: k, value });
     }
   }
-  return null;
+  if (out.length) return out;
+  for (const p of places) {
+    for (const [k, v] of Object.entries(p)) {
+      if (!FIELD_KEYS.has(normKey(k))) continue;
+      const value = valueOf(v);
+      if (value === null) continue;
+      return [{ stream: base, field: k, value }];
+    }
+  }
+  return [];
+}
+
+/** Primul număr al mesajului (sau null dacă nu are): compatibil cu varianta cu un singur număr. */
+export function counterOf(item: unknown): Found | null {
+  return countersOf(item)[0] ?? null;
 }
 
 export function newStream(id: string, field: string, c: number, now: number): CStream {

@@ -20,7 +20,7 @@ import { NO_SFILTERS, activeCount, binsToDays, describeFilters, dictCounts, filt
 import { sourceToCsv } from "../lib/source-csv";
 import { writeSource } from "../lib/source-sync";
 import * as NA from "../lib/night-analysis";
-import { RESTART_GAP, counterOf, lostOf, newStream, observe, summarize } from "../lib/integration-counter";
+import { RESTART_GAP, counterOf, countersOf, lostOf, newStream, observe, summarize } from "../lib/integration-counter";
 import { distanceKm as kmDist } from "../lib/geo";
 import { activity, cleanPatch, parseQr, qrNotInDb, queryInstaller } from "../lib/installer";
 import { decodeImage, photoPath, processImage, validId } from "../lib/photos";
@@ -592,6 +592,20 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
   check("counter: număr sosit în mijlocul unui gol îl împarte în două", o5 === "late" && JSON.stringify(mid.missing.map((g) => [g[0], g[1]])) === "[[11,14],[16,19]]" && lostOf(mid) === 8);
   check("counter: câmpul msg_counter (și variante: msgCounter, MSG-COUNTER, în object / data), pe rădăcină are prioritate", counterOf({ msg_counter: 7 })?.value === 7 && counterOf({ msg_counter: "12" })?.field === "msg_counter" && counterOf({ msgCounter: 3 })?.value === 3 && counterOf({ "MSG-COUNTER": 9 })?.value === 9 && counterOf({ object: { msg_counter: 41 } })?.value === 41 && counterOf({ msg_counter: 5, object: { msg_counter: 99 } })?.value === 5 && counterOf({ msg_counter: "abc" }) === null && counterOf({ msg_counter: -1 }) === null && counterOf({ msg_counter: 2, stream: "GW1" })?.stream === "GW1");
   check("counter: câmpuri recunoscute (counter, cnt, seq, text cu cifre), flux din stream; fără număr / negativ / zecimal ⇒ null", counterOf({ counter: 7 })?.value === 7 && counterOf({ cnt: "42", stream: "A" })?.stream === "A" && counterOf({ seq: 3 })?.field === "seq" && counterOf({ a: 1 }) === null && counterOf({ counter: -1 }) === null && counterOf({ counter: 1.5 }) === null && counterOf("text") === null && counterOf([1]) === null);
+  {
+    // msg_counter și msg_mg_http_counter: două numărători INDEPENDENTE (calea MQTT și calea HTTP)
+    const both = countersOf({ msg_counter: 5, msg_mg_http_counter: 9 }), gw = countersOf({ msg_counter: 1, msg_mg_http_counter: 2, stream: "GW1" });
+    const hOnly = countersOf({ msg_mg_http_counter: 7 }), inJson = countersOf({ objectJSON: JSON.stringify({ msg_mg_http_counter: 3 }) }), mix = countersOf({ msg_mg_http_counter: 4, object: { msg_counter: 8 } });
+    check("counter: câmpurile msg_counter și msg_mg_http_counter se urmăresc INDEPENDENT (fluxul «implicit» și «implicit:mg_http», sau «<flux>:mg_http»); câmpul din objectJSON (HTTP) se găsește; un câmp de pe rădăcină nu-l acoperă pe celălalt; fără câmpuri msg…counter se caută ca înainte",
+      both.length === 2 && both[0].stream === "implicit" && both[0].value === 5 && both[1].stream === "implicit:mg_http" && both[1].field === "msg_mg_http_counter" && both[1].value === 9
+      && gw.map((x) => x.stream).join() === "GW1,GW1:mg_http" && hOnly.length === 1 && hOnly[0].stream === "implicit:mg_http" && inJson.length === 1 && inJson[0].value === 3
+      && mix.length === 2 && mix.some((x) => x.stream === "implicit" && x.value === 8) && mix.some((x) => x.stream === "implicit:mg_http" && x.value === 4)
+      && countersOf({ cnt: 4 }).length === 1 && countersOf({ msg_mg_http_counter: -1 }).length === 0 && counterOf({ msg_counter: 5, msg_mg_http_counter: 9 })?.stream === "implicit");
+    // fiecare flux își numără propriile lipsuri: MQTT 1,2,3,4 (nimic lipsă), HTTP 1,3,4 (lipsește 2)
+    const sM = newStream("implicit", "msg_counter", 1, 1), sH = newStream("implicit:mg_http", "msg_mg_http_counter", 1, 1);
+    [2, 3, 4].forEach((n) => observe(sM, n, 2)); [3, 4].forEach((n) => observe(sH, n, 2));
+    check("counter: cele două fluxuri își numără lipsurile separat (calea HTTP a pierdut un număr, calea MQTT niciunul)", lostOf(sM) === 0 && lostOf(sH) === 1 && sH.missing.length === 1 && sH.missing[0][0] === 2 && sM.received === 4 && sH.received === 3);
+  }
   const big = newStream("b", "counter", 0, 1); for (let i = 1; i <= 3000; i++) observe(big, i * 2, 2);
   check("counter: cu multe goluri lista rămâne limitată, dar numărul pierdut rămâne exact", big.missing.length <= 1000 && lostOf(big) === 3000 && big.received === 3001 && big.received + lostOf(big) === big.max - big.first + 1);
   // evenimente de stare / eroare ale serverului LoRaWAN (fără object / rxInfo)

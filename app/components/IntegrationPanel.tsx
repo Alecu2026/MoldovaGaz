@@ -205,7 +205,7 @@ export default function IntegrationPanel({ can }: { can: Can }) {
                   <h3>Verificare continuitate: se pierde vreun mesaj?</h3>
                   <p>
                     Expeditorul pune un număr crescător pe fiecare mesaj, în câmpul <span className="mono">msg_counter</span> (sau <span className="mono">counter</span>, <span className="mono">cnt</span>, <span className="mono">seq</span>) de la rădăcina mesajului;
-                    dacă sunt mai mulți expeditori, în plus <span className="mono">stream</span> cu numele lui. Numărăm la primire: un salt înseamnă numere care nu au ajuns la noi.
+                    dacă sunt mai mulți expeditori, în plus <span className="mono">stream</span> cu numele lui. Câmpurile <span className="mono">msg…counter</span> sunt <b>independente</b>: de ex. <span className="mono">msg_counter</span> (calea MQTT) și <span className="mono">msg_mg_http_counter</span> (calea HTTP) se numără fiecare pe fluxul lui (<span className="mono">implicit</span> și <span className="mono">implicit:mg_http</span>), deci se vede separat ce se pierde pe fiecare cale. Numărăm la primire: un salt înseamnă numere care nu au ajuns la noi.
                   </p>
                 </div>
                 {can.delete && <button type="button" className="btn" disabled={!cnt || cnt.length === 0} onClick={async () => { if (window.confirm("Ștergi numerele urmărite și începi un test nou?")) { await fetch("/api/integration/counters", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reset: "all" }) }); setCnt([]); } }}>Test nou</button>}
@@ -213,7 +213,7 @@ export default function IntegrationPanel({ can }: { can: Can }) {
               {cnt === null ? (
                 <p className="cell-sub" style={{ padding: 12 }}>se încarcă…</p>
               ) : cnt.length === 0 ? (
-                <p className="cell-sub" style={{ padding: 12 }}>Încă nu a venit niciun mesaj cu număr (msg_counter). Când vine, apare aici.</p>
+                <p className="cell-sub" style={{ padding: 12 }}>Încă nu a venit niciun mesaj cu număr (msg_counter / msg_mg_http_counter). Când vine, apare aici.</p>
               ) : (
                 cnt.map((c) => (
                   <div key={c.id} style={{ padding: "8px 0", borderTop: "1px solid var(--border)" }}>
