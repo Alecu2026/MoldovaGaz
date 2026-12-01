@@ -41,3 +41,35 @@ export function classify(ch: { mqtt?: unknown; http?: unknown } | null | undefin
 
 /** Începutul orei (ms) în care cade momentul dat: unitatea contoarelor permanente. */
 export const hourStart = (ms: number): number => Math.floor(ms / 3_600_000) * 3_600_000;
+
+/**
+ * Trăsăturile unui uplink (pentru a vedea DE CE un mesaj nu vine pe un canal): antena, factorul de împrăștiere, portul, lungimea datelor, semnalul, numărul de antene care l-au auzit.
+ * Se numără pe oră și pe clasă (ambele canale / doar MQTT / doar HTTP) în `integration_channel_stats`, ca să se poată compara ce a venit cu ce nu a venit. Citește atât JSON-ul MQTT, cât și pe cel HTTP (ChirpStack v3 / v4).
+ */
+export const FEAT_DIMS = ["gw", "sf", "port", "len", "rssi", "snr", "nrx", "conf", "freq"] as const;
+export type FeatDim = (typeof FEAT_DIMS)[number];
+const bucket = (n: number, step: number) => `${Math.floor(n / step) * step}`;
+const fkey = (s: string) => s.replace(/[.$\s\u0000]+/g, "_").slice(0, 60) || "_";
+export function featuresOf(raw: string, gw: string | undefined): Partial<Record<FeatDim, string>> | null {
+  let o: Record<string, unknown>;
+  try { o = JSON.parse(raw) as Record<string, unknown>; } catch { return null; }
+  if (typeof o !== "object" || o === null) return null;
+  const rx = Array.isArray(o.rxInfo) ? (o.rxInfo as Record<string, unknown>[]) : [];
+  const tx = (typeof o.txInfo === "object" && o.txInfo !== null ? o.txInfo : {}) as Record<string, unknown>;
+  const lora = ((tx.modulation as Record<string, unknown> | undefined)?.lora ?? tx.dataRate ?? {}) as Record<string, unknown>;
+  const sf = lora.spreadingFactor ?? lora.spreadFactor;
+  const data = typeof o.data === "string" ? o.data : "";
+  const rssi = Number(rx[0]?.rssi), snr = Number(rx[0]?.snr ?? rx[0]?.loRaSNR);
+  const out: Partial<Record<FeatDim, string>> = {};
+  if (gw) out.gw = fkey(gw);
+  if (sf !== undefined) out.sf = fkey(String(sf));
+  if (o.fPort !== undefined) out.port = fkey(String(o.fPort));
+  if (data) out.len = bucket(Math.floor((data.length * 3) / 4), 4);
+  if (Number.isFinite(rssi)) out.rssi = bucket(rssi, 10);
+  if (Number.isFinite(snr)) out.snr = bucket(snr, 5);
+  if (rx.length) out.nrx = String(Math.min(rx.length, 6));
+  if (o.confirmed !== undefined) out.conf = o.confirmed ? "1" : "0";
+  const fr = Number(tx.frequency);
+  if (Number.isFinite(fr) && fr > 0) out.freq = fkey(String(Math.round(fr / 1e5) / 10));
+  return out;
+}

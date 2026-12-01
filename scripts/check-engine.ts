@@ -29,7 +29,7 @@ import { atName, csvCell, fmtDmy, fmtLocal, fmtUtc, latestAt, localToUtc, mergeP
 import { DAY as GDAY, buildStats, dayRange, foldDays, type DayAgg, type GwSum } from "../lib/gateway-stats";
 import { eventToMsg, gatewaysOf, looksLikeEvent, looksLikeUplink, nameKey, uplinkToMsg } from "../lib/integration-uplink";
 import { pokBody, pokConfig, pokKey, pokQuery, pokRowOf, sqlStr } from "../lib/oracle-pok";
-import { RAW_MAX, channelOf, classify, hourStart, trackOf } from "../lib/uplink-track";
+import { RAW_MAX, channelOf, classify, featuresOf, hourStart, trackOf } from "../lib/uplink-track";
 import { euiOf, uplinkVia } from "../lib/integration-uplink";
 import { MAX_BATCH, isStaleFcnt, isStaleUplink, ingestIsNewer, mergeDerive, mergeMsgs, normTs, parseMessage, type MeterDocIng } from "../lib/integration";
 import { MAX_READINGS, appendReadings, readingOf } from "../lib/meter-readings";
@@ -705,8 +705,14 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
       const v2 = pokRowOf({ ...src, bill: { ...bill, METCITIRE: "12" }, reading: 5.9996 }, cfg2).row;
       check("oracle: valorile care depind de configurare (sursa de date, sufixul EXTERNAL_ID, prefixul pozei, câmpul NUM, lățimea KOD_AB) se schimbă din mediu, iar indicația se rotunjește la litri (5,9996 m³ → 6000 L, partea întreagă 5)", v2 !== null && v2.externalId === "215400109747202307" && v2.dataSource === "99" && v2.photo === null && v2.num === "12" && v2.kodAb === "FIZ-L" && v2.countlue1 === "6000" && v2.countlue0 === "5");
     }
+    {
+      const v4 = featuresOf(JSON.stringify({ fPort: 1, data: "AAAAAAAAAAAAAAAA", confirmed: false, rxInfo: [{ gatewayId: "ab", rssi: -97, snr: 6.5 }, { gatewayId: "cd" }], txInfo: { frequency: 868300000, modulation: { lora: { spreadingFactor: 9 } } } }), "Ant.1 $x");
+      const v3 = featuresOf(JSON.stringify({ fPort: 2, data: "AAAA", rxInfo: [{ gatewayID: "ab", rssi: -121, loRaSNR: -3 }], txInfo: { frequency: 867100000, dataRate: { spreadFactor: 12 } } }), undefined);
+      check("trăsăturile uplink-ului (pentru analiza pierderilor): se citesc din JSON-ul ChirpStack v4 (MQTT) și v3 (HTTP) — SF, port, lungime, RSSI / SNR pe trepte, antene, frecvență; numele antenei nu poate sparge o cheie Mongo (fără . și $); JSON invalid → null", v4 !== null && v4.sf === "9" && v4.port === "1" && v4.len === "12" && v4.rssi === "-100" && v4.snr === "5" && v4.nrx === "2" && v4.conf === "0" && v4.freq === "868_3" && v4.gw === "Ant_1_x"
+        && v3 !== null && v3.sf === "12" && v3.rssi === "-130" && v3.snr === "-5" && v3.gw === undefined && featuresOf("nu e json", "a") === null);
+    }
     const rcv = readFileSync("lib/integration-receive.ts", "utf8"), accSrc = readFileSync("lib/services/integration.ts", "utf8"), upl = readFileSync("lib/services/uplinks.ts", "utf8");
-    check("canale: rutele /mqtt și /http impun canalul, același token și răspuns; dublurile nu se prelucrează a doua oară, evidența se scrie abia după salvare; comparația cere dreptul la Integrare; evidența se șterge singură", readFileSync("app/api/integration/mqtt/route.ts", "utf8").includes('receive(req, "mqtt")') && readFileSync("app/api/integration/http/route.ts", "utf8").includes('receive(req, "http")') && readFileSync("app/api/integration/route.ts", "utf8").includes("receive(req)") && rcv.includes("INTEGRATION_TOKEN") && accSrc.includes("existingUplinks") && accSrc.indexOf("await trackUplinks(tracked, now)") > accSrc.indexOf("insertMany(docs.slice") && accSrc.includes("accepted: docs.length + duplicates") && upl.includes("expireAfterSeconds: 0") && readFileSync("app/api/integration/channels/route.ts", "utf8").includes('apiGuard("integration")'));
+    check("canale: rutele /mqtt și /http impun canalul, același token și răspuns; dublurile nu se prelucrează a doua oară, evidența se scrie abia după salvare; comparația cere dreptul la Integrare; evidența se șterge singură", readFileSync("app/api/integration/mqtt/route.ts", "utf8").includes('receive(req, "mqtt")') && readFileSync("app/api/integration/http/route.ts", "utf8").includes('receive(req, "http")') && readFileSync("app/api/integration/route.ts", "utf8").includes("receive(req)") && rcv.includes("INTEGRATION_TOKEN") && accSrc.includes("existingUplinks") && accSrc.indexOf("trackUplinks(tracked, now)") > accSrc.indexOf("insertMany(docs.slice") && accSrc.includes("accepted: docs.length + duplicates") && upl.includes("expireAfterSeconds: 0") && readFileSync("app/api/integration/channels/route.ts", "utf8").includes('apiGuard("integration")'));
   }
   const pm = parseMessage(up(), NOW);
   check("uplink: parseMessage îl recunoaște singur; devEUI greșit ⇒ respins cu motiv", pm.ok && pm.msg.eui === "001a798816011d62" && !uplinkToMsg({ devEUI: "xyz", object: {} } as never, NOW).ok);

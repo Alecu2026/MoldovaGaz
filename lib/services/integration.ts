@@ -39,6 +39,8 @@ type State = {
   /** mesaje primite pe canale (după rută / antet / format) și uplink-uri primite a doua oară (celălalt canal sau reîncercate): salvate în evidență, neprelucrate încă o dată */
   rxMqtt: number; rxHttp: number; duplicates: number;
   sec: Map<number, { rx: number; ok: number; mq: number; ht: number }>; events: Ev[]; lastBatch: { n: number; ms: number; at: number } | null; batchMs: number[];
+  /** cât a durat primirea unei cereri (de la intrare în `accept` până la răspuns), ultimele 200, în ms: de asta depinde cât așteaptă expeditorul */
+  accMs: number[];
   depth: { at: number; n: number }; maps: { gen: string; n: number; names: Map<string, string>; euis: Map<string, string>; keys: Map<string, string | null> } | null; indexed: boolean;
 };
 const g = globalThis as unknown as { __integ?: State };
@@ -46,7 +48,7 @@ function st(): State {
   return (g.__integ ??= {
     started: false, running: false, reprocessing: false, timer: null, failDelay: 0, lastError: null,
     received: 0, rejected: 0, kept: 0, processed: 0, created: 0, updated: 0, unchanged: 0, dead: 0, busy: 0, rxMqtt: 0, rxHttp: 0, duplicates: 0,
-    sec: new Map(), events: [], lastBatch: null, batchMs: [], depth: { at: 0, n: 0 }, maps: null, indexed: false,
+    sec: new Map(), events: [], lastBatch: null, batchMs: [], accMs: [], depth: { at: 0, n: 0 }, maps: null, indexed: false,
   });
 }
 const bucket = (s: State, now: number) => {
@@ -132,6 +134,7 @@ function keptDoc(raw: unknown, reason: string, at: number): { at: number; reason
 export async function accept(items: unknown[], channel: Channel | null = null): Promise<AcceptResult> {
   const s = st();
   const now = Date.now();
+  const t0 = performance.now();
   const b = bucket(s, now);
   s.received += items.length;
   b.rx += items.length;
@@ -194,14 +197,15 @@ export async function accept(items: unknown[], channel: Channel | null = null): 
     if (docs.length) kick();
   }
   // evidența pe canale (abia după ce mesajele sunt salvate: o dublură nu trebuie să dispară dacă salvarea a eșuat) și numerele de pe mesaje (verificarea continuității)
-  await trackUplinks(tracked, now);
-  await trackCounters(items, now);
+  await Promise.all([trackUplinks(tracked, now), trackCounters(items, now)]);
   s.duplicates += duplicates;
   s.rejected += kept.length;
   b.ok += docs.length;
   for (const d of docs.slice(0, 20)) pushEv(s, { at: now, id: d.id, name: d.m.name ?? "", status: "primit" });
   for (const k of kept.slice(0, 5)) pushEv(s, { at: now, id: "", name: k.reason.slice(0, 60), status: "păstrat" });
   const reasons = [...new Set(kept.map((k) => k.reason))].slice(0, 5);
+  s.accMs.push(Math.round((performance.now() - t0) * 10) / 10);
+  if (s.accMs.length > 200) s.accMs.shift();
   return { received: items.length, accepted: docs.length + duplicates, kept: kept.length, ...(duplicates ? { duplicates } : {}), ...(reasons.length ? { reasons } : {}) };
 }
 
@@ -391,6 +395,8 @@ export type IntegrationStats = {
   /** mesaje primite pe secundă, în total și pe canale (MQTT / HTTP), ultimele 60 de secunde */
   perSecond: { rx: number[]; ok: number[]; mqtt: number[]; http: number[] }; rateRx10: number; rateOk10: number; rateMqtt10: number; rateHttp10: number;
   lastBatch: { n: number; ms: number; at: number } | null; batchP50: number | null; batchP95: number | null;
+  /** durata primirii unei cereri (p50 / p95 / max, ms) pe ultimele 200: cât așteaptă expeditorul răspunsul */
+  acceptP50: number | null; acceptP95: number | null; acceptMax: number | null;
   events: Ev[]; maxInbox: number; deadCount: number; keptCount: number;
 };
 export async function integrationStats(): Promise<IntegrationStats> {
@@ -409,12 +415,14 @@ export async function integrationStats(): Promise<IntegrationStats> {
   const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
   const sorted = [...s.batchMs].sort((a, b) => a - b);
   const pct = (p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : null);
+  const acc = [...s.accMs].sort((a, b) => a - b);
+  const apct = (p: number) => (acc.length ? Math.round(acc[Math.min(acc.length - 1, Math.floor(acc.length * p))]) : null);
   return {
     enabled: (process.env.INTEGRATION_TOKEN ?? "").trim().length >= 24, startedWorker: s.started, depth: n, oldestAgeMs: oldest?.at ? Date.now() - oldest.at : null, lastError: s.lastError,
     totals: { received: s.received, kept: s.kept, rejected: s.rejected, processed: s.processed, created: s.created, updated: s.updated, unchanged: s.unchanged, dead: s.dead, busy: s.busy, rxMqtt: s.rxMqtt, rxHttp: s.rxHttp, duplicates: s.duplicates },
     perSecond: { rx, ok, mqtt, http }, rateRx10: Math.round((sum(rx.slice(-10)) / 10) * 10) / 10, rateOk10: Math.round((sum(ok.slice(-10)) / 10) * 10) / 10,
     rateMqtt10: Math.round((sum(mqtt.slice(-10)) / 10) * 10) / 10, rateHttp10: Math.round((sum(http.slice(-10)) / 10) * 10) / 10,
-    lastBatch: s.lastBatch, batchP50: pct(0.5), batchP95: pct(0.95), events: s.events.slice(-40).reverse(), maxInbox: MAX_INBOX, deadCount, keptCount,
+    lastBatch: s.lastBatch, batchP50: pct(0.5), batchP95: pct(0.95), acceptP50: apct(0.5), acceptP95: apct(0.95), acceptMax: apct(1), events: s.events.slice(-40).reverse(), maxInbox: MAX_INBOX, deadCount, keptCount,
   };
 }
 

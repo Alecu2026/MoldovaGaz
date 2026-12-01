@@ -1,7 +1,7 @@
 import "server-only";
 import type { Document } from "mongodb";
 import { col } from "../mongo";
-import { channelOf, classify, hourStart, trackOf, type Channel, type UplinkTrack } from "../uplink-track";
+import { FEAT_DIMS, channelOf, classify, featuresOf, hourStart, trackOf, type Channel, type UplinkTrack } from "../uplink-track";
 import { getStore } from "./meter-dataset";
 
 /**
@@ -68,12 +68,17 @@ export async function trackUplinks(items: UplinkTrack[], now: number): Promise<v
         upsert: true,
       },
     })) as never,
-    { ordered: false, writeConcern: { w: 1, j: true } },
+    // fără așteptarea jurnalului (j): mesajele în sine sunt deja salvate durabil în cutia de intrare; la o oprire bruscă s-ar pierde cel mult evidența ultimelor ~100 ms (un mesaj reîncercat
+    // ar fi atunci prelucrat încă o dată, iar aplicarea e idempotentă). Fără asta fiecare cerere aștepta încă o scriere pe disc.
+    { ordered: false, writeConcern: { w: 1 } },
   );
-  // ultimul mesaj de pe fiecare canal (pentru comparație)
-  const last: Record<string, number> = {};
-  for (const u of items) last[u.ch] = now;
-  await (await col<Document>(CSTATS)).updateOne({ _id: "last" as never }, { $max: Object.fromEntries(Object.keys(last).map((k) => [k, now])) }, { upsert: true });
+  // ultimul mesaj de pe fiecare canal (pentru comparație): cel mult o scriere pe secundă și pe proces, nu una la fiecare cerere
+  const lastAt = (globalThis as unknown as { __upLast?: Record<string, number> }); lastAt.__upLast ??= {};
+  const due = [...new Set(items.map((u) => u.ch))].filter((ch) => now - (lastAt.__upLast![ch] ?? 0) >= 1000);
+  if (due.length) {
+    for (const ch of due) lastAt.__upLast[ch] = now;
+    void (await col<Document>(CSTATS)).updateOne({ _id: "last" as never }, { $max: Object.fromEntries(due.map((k) => [k, now])) }, { upsert: true }).catch(() => undefined);
+  }
 }
 
 let settling = false;
@@ -95,6 +100,7 @@ export async function settleUplinks(now: number = Date.now()): Promise<SettleRes
       const docs = await u.find({ open: true, fa: { $lte: now - SETTLE_MS } }).limit(2000).toArray();
       if (!docs.length) break;
       const hours = new Map<number, { both: number; mqtt: number; http: number }>();
+      const feats = new Map<number, Record<string, number>>(); // trăsăturile uplink-urilor pe oră: f.<clasă>.<dimensiune>.<valoare>
       const gaps: Document[] = [];
       for (const d of docs) {
         const c = classify(d.ch as { mqtt?: unknown; http?: unknown });
@@ -102,6 +108,10 @@ export async function settleUplinks(now: number = Date.now()): Promise<SettleRes
         const h = hours.get(hr) ?? { both: 0, mqtt: 0, http: 0 };
         h[c]++;
         hours.set(hr, h);
+        try {
+          const ft = featuresOf(String(d.raw ?? ""), Array.isArray(d.gw) ? String(d.gw[0] ?? "") : "");
+          if (ft) { const m = feats.get(hr) ?? {}; for (const k of FEAT_DIMS) if (ft[k] !== undefined) { const key = `f.${c}.${k}.${ft[k]}`; m[key] = (m[key] ?? 0) + 1; } feats.set(hr, m); }
+        } catch { /* trăsăturile sunt doar pentru analiză: nu opresc închiderea */ }
         if (c === "both") res.both++; else if (c === "mqtt") res.onlyMqtt++; else res.onlyHttp++;
         if (c !== "both") {
           if (stored + gaps.length < GAPS_MAX) {
@@ -114,7 +124,7 @@ export async function settleUplinks(now: number = Date.now()): Promise<SettleRes
         await gp.bulkWrite(gaps.map((g) => ({ updateOne: { filter: { _id: g._id }, update: { $setOnInsert: g }, upsert: true } })) as never, { ordered: false });
         stored += gaps.length; res.archived += gaps.length;
       }
-      await cs.bulkWrite([...hours].map(([hr, h]) => ({ updateOne: { filter: { _id: hr as never }, update: { $inc: { both: h.both, mqtt: h.mqtt, http: h.http }, $setOnInsert: { createdAt: new Date(hr) } }, upsert: true } })) as never, { ordered: false });
+      await cs.bulkWrite([...hours].map(([hr, h]) => ({ updateOne: { filter: { _id: hr as never }, update: { $inc: { both: h.both, mqtt: h.mqtt, http: h.http, ...(feats.get(hr) ?? {}) }, $setOnInsert: { createdAt: new Date(hr) } }, upsert: true } })) as never, { ordered: false });
       // abia acum se marchează închise (dacă ceva a eșuat mai sus, se reiau): conținutul se aruncă, evidența rămâne pentru recunoașterea dublurilor
       await u.updateMany({ _id: { $in: docs.map((d) => d._id) } }, { $unset: { open: "", raw: "", gw: "", rssi: "", dn: "" } });
       res.closed += docs.length;
