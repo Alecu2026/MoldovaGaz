@@ -120,6 +120,37 @@ export const BILLED_BIT = 128; // FLAG.BILLED din lib/meter-shared.ts (aici făr
 
 export const meterFilter = (onlyBilled: boolean) => (onlyBilled ? { "s.fl": { $bitsAllSet: BILLED_BIT } } : {});
 
+/** Documentul unui contor, așa cum îl citesc rapoartele (`bill` = rândul de facturare, complet când se cere). */
+export type ReportMeterDoc = MeterDoc;
+
+/**
+ * Ultima citire cu momentul ≤ `at` pentru fiecare contor din `docs`: citirile proprii + arhiva + ultima citire din document, combinate și fără dubluri. Contorul fără citire nu apare în rezultat.
+ */
+export async function latestReadings(db: Db, names: Names, docs: MeterDoc[], at: number): Promise<Map<string, [number, number]>> {
+  const ids = docs.map((d) => d._id);
+  const [rd, hd] = await Promise.all([
+    db.collection(names.readings).find({ _id: { $in: ids } as never }, { projection: { t: 1, v: 1 } }).toArray(),
+    db.collection(names.history).find({ _id: { $in: ids } as never }, { projection: { x: 1 } }).toArray(),
+  ]);
+  const own = new Map<string, Pts>();
+  for (const r of rd) {
+    const t = (r.t as number[] | undefined) ?? [], v = (r.v as number[] | undefined) ?? [];
+    const pts: Pts = [];
+    for (let i = 0; i < t.length && i < v.length; i++) pts.push([t[i], v[i]]);
+    own.set(String(r._id), pts);
+  }
+  const hist = new Map<string, Pts>();
+  for (const h of hd) if (h.x) hist.set(String(h._id), unpack(h.x as never));
+  const out = new Map<string, [number, number]>();
+  for (const d of docs) {
+    // ultima citire din documentul contorului intră și ea (dacă istoricul propriu încă n-a ajuns la ea)
+    const now: Pts = typeof d.s?.t === "number" && typeof d.s?.v === "number" ? [[d.s.t, d.s.v]] : [];
+    const last = latestAt(mergePoints(own.get(d._id) ?? [], [...(hist.get(d._id) ?? []), ...now], 0, at + 1), at);
+    if (last) out.set(d._id, last);
+  }
+  return out;
+}
+
 /**
  * Parcurge contoarele în ordinea `_id`, în loturi, și întoarce pentru fiecare lot textul CSV (fără antet) și numărătorile: câte o linie pe contor, cu ultima citire
  * până la momentul ales. Un contor fără citire până atunci sau fără număr de radiomodul nu apare. `limit` = oprește după atâtea contoare (previzualizare).

@@ -138,6 +138,27 @@ Pagina **Rapoarte**: alegi **data și ora** (ex. 01/12/2026 07:00, ora Moldovei;
 - **Automat**: aplicația pm2 `<nume>-report` rulează pe **1 ale lunii la 07:00** (ora serverului) și generează raportul pentru **1 ale lunii, ora 07:00** (ultima citire a fiecărui contor până atunci; doar contoare legate de facturare; schimbabil cu `REPORT_ONLY_BILLED` / `REPORT_HOUR`). Dacă serverul a fost oprit în ziua 1, recuperează în primele 5 zile și nu repetă un raport deja făcut. Manual: `npm run report:monthly -- --force`.
 - **Sursa citirilor**: istoricul propriu de citiri (`meter_readings`), arhiva veche de volum (`meter_history`) și ultima citire din documentul contorului, combinate, fără dubluri. Ora citirii e cea la care contorul a măsurat volumul (`Volume_m3_Total_ts`), nu momentul sosirii în platformă. Nimic nu se citește din SCADA la generare.
 
+### Trimiterea citirilor către Oracle (postmgdb)
+
+Pe lângă fișierul CSV, citirile unui raport se pot **trimite direct în Oracle**: pentru fiecare contor se generează o interogare `insert into TMP_DATA_POK (…) values (…)`, trimisă ca `POST { "query": "…" }` la `http://192.168.77.11:3880/postmgdb` (`ORACLE_POST_URL`). În **Rapoarte**, la fiecare raport terminat apare butonul **Oracle** (dreptul **«Trimite citirile către Oracle»**, acțiunea «run» la Rapoarte; administratorul îl are; rețeta «Operator rapoarte (cu trimitere către Oracle)»). Formatul interogării ([lib/oracle-pok.ts](lib/oracle-pok.ts)) e cel din exemplul primit, **verificat caracter cu caracter** în `npm run check`.
+
+| Câmp Oracle | Din ce se ia |
+|---|---|
+| ID | `seq_tmp_data_pok.nextval` |
+| EXTERNAL_ID | model + serie (8 cifre) + an din numele dispozitivului (S2154_00109747_2023 → 2154 00109747 2023) + sufixul `ORACLE_EXTERNAL_SUFFIX` (implicit **02**) |
+| DATA_SOURCE | `ORACLE_DATA_SOURCE` (implicit **21**) |
+| NEIGH_NAME / OBJEC_NAME | ENTITY_NAME / STREET, HOUSE, APARTMENT despre virgulă |
+| SLAVE_ID / COUNT_ID | NUM_RADIO (8 cifre) / CONTOR_ID |
+| COUNTLUE_1 / COUNTLUE_0 / COUNTLUE_2 | indicația în litri (m³ × 1000) / partea întreagă în m³ / aceeași |
+| D_DATE / LAST_READ | ziua citirii / momentul citirii (ora Moldovei, fără zerouri în față) |
+| OSB_STATUS | `NEW` · MEASR_COMP_ID, ID_IMD, IMD_STATUS, PRICHIN = `null` |
+| FILIAL / OTDELEN / KOD_AB | FIL / OTDELEN / KOD_AB (completat cu spații la 8: `ORACLE_KOD_AB_WIDTH`) |
+| NUM | câmpul din `ORACLE_NUM_FIELD` (implicit **NUM_CAR**) |
+| PHOTO | `ORACLE_PHOTO_BASE` (implicit `DIST/link/catre/ftp/`) + numele dispozitivului + `.jpg` (gol = `null`) |
+| SP_ID / ACCT_ID | SP_ID / ACCT_ID |
+
+**Siguranță (e o scriere în baza de facturare):** (1) trimiterea reală e **oprită** până pui `ORACLE_POST_WRITE=1` în `.env.local` de pe server și repornești; (2) **Previzualizează** arată interogările de probă și contoarele cu probleme (lipsă CONTOR_ID / FIL / SP_ID / ACCT_ID, nume nestandard, fără facturare: **nu se trimit**), iar **Simulare** generează și numără totul **fără nicio cerere**; (3) o citire trimisă (contor + zi + indicație) se notează în `oracle_posts` și **nu se mai trimite a doua oară** (reluarea după o eroare trimite doar ce n-a ajuns); (4) 4 cereri odată, **oprire automată după 25 de eșecuri la rând**, buton **Oprește**; (5) apostrofurile din texte se dublează (fără ieșire din literal SQL); (6) fiecare pas (simulare, trimitere, oprire) e în jurnalul de audit; progresul stă în `oracle_sends`. Răspunsul serviciului e considerat succes la HTTP 2xx fără «ORA-…» / «error» în text. **De confirmat pe un contor real înainte de prima trimitere:** sufixul EXTERNAL_ID (02), sursa NUM, COUNTLUE_2, prefixul pozei și lățimea KOD_AB: toate se schimbă din `.env.local`, fără modificări de cod.
+
 ## Pozele contoarelor
 
 În SCADA fiecare contor poate avea atributul `image` (poza de la montaj, JPEG ca text base64, 1,5–3,5 MB). Nu le păstrăm așa: [scripts/pull-photos.ts](scripts/pull-photos.ts) ([lib/photo-job.ts](lib/photo-job.ts)) le citește din SCADA (**doar citire**, un contor pe cerere, doar cheia `image`), le decodează, le micșorează cu `sharp` (cel mult 1600 px pe latura lungă, orientarea din EXIF aplicată, **fără metadate, deci fără locația din poză**) și le scrie ca fișiere pe disc: `<PHOTO_DIR>/<primele 2 caractere ale id-ului>/<id>.jpg` și `<id>_t.jpg` (miniatură de 240 px). Originalele nu se păstrează (~150 GB). În Mongo, colecția `meter_photos` ține doar starea fiecărui contor (`ok` / `none` / `err`).

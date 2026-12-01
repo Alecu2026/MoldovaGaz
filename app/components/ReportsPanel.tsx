@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { Can } from "@/lib/access";
 import type { ReportRow } from "@/lib/report-readings";
+import OraclePost from "./OraclePost";
 
 /**
  * Raportul de citiri către facturare (Oracle): alegi data și ora (ex. 01/12/2026 07:00) și generezi un fișier CSV pe locul comun al serverului (REPORT_OUT_DIR), de unde îl
@@ -19,7 +20,7 @@ const atText = (ms: number) => { const d = new Date(ms); return `${day(ms)} ${p2
 /** „acum”, în ora Moldovei, ca „AAAA-LL-ZZTHH:MM” (valoarea unui câmp datetime-local) */
 const nowLocal = () => new Date().toLocaleString("sv-SE", { timeZone: "Europe/Chisinau" }).slice(0, 16).replace(" ", "T");
 
-/** `can`: Editare = generează / previzualizează; Descărcare = fișierul CSV; Ștergere = șterge rapoarte (butoanele care n-ar merge nu apar). */
+/** `can`: Editare = generează / previzualizează; Descărcare = fișierul CSV; Ștergere = șterge rapoarte; Rulare = previzualizează, simulează și TRIMITE citirile către Oracle (butoanele care n-ar merge nu apar). */
 export default function ReportsPanel({ can }: { can: Can }) {
   const [rows, setRows] = useState<ReportRow[] | null>(null);
   const [dir, setDir] = useState("");
@@ -28,6 +29,8 @@ export default function ReportsPanel({ can }: { can: Can }) {
   const [pv, setPv] = useState<Preview | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  /** raportul al cărui panou «Trimite către Oracle» e deschis */
+  const [oracle, setOracle] = useState<string | null>(null);
   const alive = useRef(true);
 
   const load = useCallback(async () => {
@@ -130,7 +133,8 @@ export default function ReportsPanel({ can }: { can: Can }) {
             <thead><tr><th>Citirea la</th><th>Tip</th><th>Contoare incluse</th><th className="num">Contoare</th><th className="num">Rânduri</th><th className="num">Mărime</th><th>Stare</th><th>Generat</th><th>Fișier</th></tr></thead>
             <tbody>
               {rows?.map((r) => (
-                <tr key={r.id}>
+                <Fragment key={r.id}>
+                <tr>
                   <td><b>{atText(r.at)}</b></td>
                   <td>{r.kind === "scheduled" ? "automat" : "manual"}<div className="cell-sub">{r.by}</div></td>
                   <td>{r.onlyBilled ? "doar cu facturare" : "toate contoarele"}</td>
@@ -146,10 +150,13 @@ export default function ReportsPanel({ can }: { can: Can }) {
                   <td className="mono">{dt(r.createdAt)}</td>
                   <td style={{ whiteSpace: "nowrap" }}>
                     {can.export && r.status === "done" && r.file && <a className="btn btn-sm" href={`/api/reports/${r.id}`} download>Descarcă</a>}{" "}
+                    {can.run && r.status === "done" && <button type="button" className="btn btn-sm" onClick={() => setOracle(oracle === r.id ? null : r.id)} aria-expanded={oracle === r.id} title="Previzualizează, simulează și trimite citirile acestui raport către Oracle (postmgdb)">Oracle</button>}{" "}
                     {can.delete && r.status !== "running" && <button type="button" className="btn btn-sm" onClick={() => void remove(r)}>Șterge</button>}
                     {r.sha256 && <div className="cell-sub mono" title={r.sha256}>sha256 {r.sha256.slice(0, 10)}…</div>}
                   </td>
                 </tr>
+                {oracle === r.id && <tr><td colSpan={9} style={{ whiteSpace: "normal", background: "var(--row-hover, transparent)" }}><OraclePost id={r.id} /></td></tr>}
+                </Fragment>
               ))}
               {rows && rows.length === 0 && <tr><td colSpan={9} className="cell-sub" style={{ padding: 16 }}>Niciun raport încă.</td></tr>}
               {!rows && <tr><td colSpan={9} className="cell-sub" style={{ padding: 16 }}>se încarcă…</td></tr>}

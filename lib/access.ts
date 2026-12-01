@@ -39,7 +39,7 @@ export const PAGES: PageDef[] = [
   { key: "integration", label: "Integrare API", path: "/integration", desc: "Mesajele primite direct de la LoRaWAN / antene: stare, ritm, mesaje păstrate, verificare.", zone: "global",
     actions: { view: "Vede starea, statisticile, mesajele păstrate și verifică un mesaj (nu se salvează nimic)", edit: "Reia datele păstrate (le aplică în cutia de intrare)", delete: "Curăță datele păstrate și resetează contoarele de continuitate" } },
   { key: "reports", label: "Rapoarte (facturare)", path: "/rapoarte", desc: "Raportul de citiri către facturare: generare, descărcare CSV, ștergere.", zone: "global",
-    actions: { view: "Vede lista rapoartelor generate", edit: "Generează rapoarte noi (și vede previzualizarea)", delete: "Șterge rapoarte", export: "Descarcă fișierul CSV al raportului" } },
+    actions: { view: "Vede lista rapoartelor generate", edit: "Generează rapoarte noi (și vede previzualizarea)", delete: "Șterge rapoarte", export: "Descarcă fișierul CSV al raportului", run: "Trimite citirile către Oracle (postmgdb): SCRIE în baza de facturare; vede interogările de probă" } },
   { key: "module", label: "Module LoRaWAN (ChirpStack)", path: "/module", desc: "Înregistrarea și activarea modulelor în ChirpStack, antene noi.", zone: "none",
     actions: { view: "Vede modulele și antenele din evidență", edit: "Adaugă module / antene și SIMULEAZĂ procesele (doar citiri din ChirpStack)", delete: "Scoate module / antene din evidență", run: "RULEAZĂ procesele (scrie în ChirpStack)" } },
   { key: "lorawan", label: "Dispozitive LoRaWAN", path: "/lorawan", desc: "Datele din lorawandb (primul IP).", zone: "global",
@@ -186,6 +186,7 @@ export const PRESETS: Preset[] = [
   { key: "antenna-installer", label: "Instalator antene", desc: "Ecranul antenelor: vede și salvează date, poză, locație.", perms: { antennas: ["view", "edit"] }, allZones: false },
   { key: "analyst", label: "Analist (doar citire, toate filialele)", desc: "Vede contoarele, consumul nemăsurat, integrarea, rapoartele, LoRaWAN și facturarea; nu modifică nimic.", perms: { meters: ["view"], control: ["view"], integration: ["view"], reports: ["view"], lorawan: ["view"], billing: ["view"] }, allZones: true },
   { key: "reports", label: "Operator rapoarte", desc: "Generează și descarcă rapoarte de facturare; nu le șterge.", perms: { meters: ["view"], reports: ["view", "edit", "export"] }, allZones: true },
+  { key: "reports-oracle", label: "Operator rapoarte (cu trimitere către Oracle)", desc: "Ca «Operator rapoarte», plus SIMULEAZĂ și TRIMITE citirile către Oracle (scrie în baza de facturare).", perms: { meters: ["view"], reports: ["view", "edit", "export", "run"] }, allZones: true },
   { key: "lorawan", label: "Operator LoRaWAN", desc: "Adaugă module și antene, simulează procesele; nu rulează în ChirpStack și nu șterge.", perms: { module: ["view", "edit"], antennas: ["view", "edit"] }, allZones: false },
   { key: "lorawan-full", label: "Operator LoRaWAN (cu rulare)", desc: "Ca mai sus, plus rulează procesele în ChirpStack (scrie acolo).", perms: { module: ["view", "edit", "run"], antennas: ["view", "edit"] }, allZones: false },
 ];
