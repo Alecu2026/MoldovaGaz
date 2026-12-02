@@ -1,4 +1,7 @@
 import "server-only";
+import { allowsMeter, scopeKey, type Viewer } from "../access";
+import { gwPosition } from "../integration-uplink";
+import { listAntennas } from "./antennas";
 import type { Document } from "mongodb";
 import type { IntegrationMsg } from "../integration";
 import { distanceKm } from "../geo";
@@ -104,7 +107,7 @@ const r1 = (x: number) => Math.round(x * 10) / 10;
 const r2 = (x: number) => Math.round(x * 100) / 100;
 
 export type GwState = "on" | "slow" | "off";
-export type GwRow = { id: string; name: string; la: number | null; lo: number | null; n: number; last: number; state: GwState; devices: number; primary: number; exclusive: number; rssi: number | null; snr: number | null };
+export type GwRow = { id: string; name: string; la: number | null; lo: number | null; n: number; last: number; state: GwState; devices: number; primary: number; exclusive: number; rssi: number | null; snr: number | null; /** doar în lista de antene din SCADA: încă n-a trimis niciun mesaj la noi */ silent?: boolean };
 export type GwSummary = { total: number; located: number; on: number; slow: number; off: number; rows: GwRow[]; at: number };
 
 const stateOf = (last: number, now: number): GwState => (now - last < ONLINE_MS ? "on" : now - last < SLOW_MS ? "slow" : "off");
@@ -122,7 +125,7 @@ async function meterIndex() {
     store.cols.id.forEach((id, i) => map.set(id, i));
     g0.__gwIdx = { gen: store.gen, n: store.cols.id.length, map };
   }
-  return { c: store.cols, map: g0.__gwIdx.map, gen: store.gen };
+  return { c: store.cols, map: g0.__gwIdx.map, gen: store.gen, dict: store.dict };
 }
 
 /** Distanța antenă ↔ contor (km), sau null când lipsește poziția uneia. */
@@ -179,8 +182,14 @@ async function pairIndex(): Promise<PairIdx> {
 export async function gatewaySummary(): Promise<GwSummary> {
   const now = Date.now();
   if (g0.__gwSum && now - g0.__gwSum.at < 15_000) return g0.__gwSum.v;
-  const [gdocs, px] = await Promise.all([(await col<Document>(GATEWAYS)).find({}, { projection: { rc: 0 } }).toArray(), pairIndex()]);
-  const pdocs = px.list;
+  const [gdocs, px] = await Promise.all([gatewayDocs(), pairIndex()]);
+  const v = summarize(gdocs, px.list, now);
+  g0.__gwSum = { at: now, v };
+  return v;
+}
+const gatewayDocs = async () => (await col<Document>(GATEWAYS)).find({}, { projection: { rc: 0 } }).toArray();
+const totalsOf = (rows: GwRow[], at: number): GwSummary => ({ total: rows.length, located: rows.filter((r) => r.la !== null).length, on: rows.filter((r) => r.state === "on").length, slow: rows.filter((r) => r.state === "slow").length, off: rows.filter((r) => r.state === "off").length, rows, at });
+function summarize(gdocs: Document[], pdocs: PairRow[], now: number): GwSummary {
   // pentru fiecare contor: antena cu cel mai bun semnal mediu și câte antene îl aud
   const best = new Map<string, { g: string; r: number; k: number }>();
   const heard = new Map<string, number>();
@@ -209,20 +218,55 @@ export async function gatewaySummary(): Promise<GwSummary> {
     };
   });
   rows.sort((a, b) => b.devices - a.devices);
-  const v: GwSummary = { total: rows.length, located: rows.filter((r) => r.la !== null).length, on: rows.filter((r) => r.state === "on").length, slow: rows.filter((r) => r.state === "slow").length, off: rows.filter((r) => r.state === "off").length, rows, at: now };
-  g0.__gwSum = { at: now, v };
-  return v;
+  return totalsOf(rows, now);
+}
+
+/** Perechile antenă × contor pe care le poate vedea contul: toate pentru cine are toate filialele; altfel doar contoarele din zona lui (filială / oraș). */
+async function pairFilter(v?: Viewer): Promise<((p: PairRow) => boolean) | null> {
+  if (!v || scopeKey(v) === "") return null;
+  const { c, dict } = await meterIndex();
+  const verdict = new Map<string, boolean>();
+  return (p) => {
+    if (p.mi < 0) return false; // contor necunoscut: nu i se poate stabili zona
+    const br = c.br[p.mi], ct = c.ct[p.mi], k = `${br}|${ct}`;
+    let ok = verdict.get(k);
+    if (ok === undefined) { ok = allowsMeter(v, br >= 0 ? dict.br[br] : "", ct >= 0 ? dict.ct[ct] : ""); verdict.set(k, ok); }
+    return ok;
+  };
+}
+
+/**
+ * Lista antenelor pentru HARTĂ, aceeași pentru toți cei care văd antenele: cele din mesajele primite la noi plus cele care există doar în lista de antene din SCADA (n-au trimis încă nimic:
+ * marcate `silent`). Pentru un cont limitat pe zonă, numărătorile și semnalul se calculează doar din contoarele zonei lui.
+ */
+export async function mapSummary(v?: Viewer): Promise<GwSummary> {
+  const keep = await pairFilter(v);
+  let base: GwSummary;
+  if (!keep) base = await gatewaySummary();
+  else { const [gdocs, px] = await Promise.all([gatewayDocs(), pairIndex()]); base = summarize(gdocs, px.list.filter(keep), Date.now()); }
+  const known = new Set(base.rows.map((r) => r.id.toLowerCase()));
+  let extra: GwRow[] = [];
+  try {
+    extra = (await listAntennas()).rows.filter((r) => !known.has(r.id.toLowerCase())).map((r) => {
+      const pos = gwPosition(r.latitude, r.longitude); // coordonatele din SCADA în afara Moldovei (greșite) nu se pun pe hartă
+      return { id: r.id, name: r.name || r.id, la: pos ? pos[0] : null, lo: pos ? pos[1] : null, n: 0, last: r.last ?? 0, state: r.state, devices: 0, primary: 0, exclusive: 0, rssi: null, snr: null, silent: true };
+    });
+  } catch (e) {
+    console.error("[gateways] lista de antene din SCADA nu s-a putut citi:", (e as Error).message);
+  }
+  return extra.length ? totalsOf([...base.rows, ...extra], base.at) : base;
 }
 
 const matchCache = new Map<string, { list: PairRow[]; v: Record<string, number> }>();
 /** Câte contoare din filtru (rază + perioadă) are fiecare antenă. Antenele fără niciun contor în filtru lipsesc din rezultat. Un singur parcurs prin index (~câteva ms); reținut cât timp indexul nu se schimbă. */
-export async function gatewayMatches(q: GwQuery): Promise<Record<string, number>> {
-  const key = queryString(q);
+export async function gatewayMatches(q: GwQuery, v?: Viewer): Promise<Record<string, number>> {
+  const key = `${v ? scopeKey(v) : ""}|${queryString(q)}`;
   const px = await pairIndex();
+  const keep = await pairFilter(v);
   const hit = matchCache.get(key);
   if (hit && hit.list === px.list) return hit.v;
   const out: Record<string, number> = {};
-  for (const p of px.list) if (passes(q, p.km, p.last)) out[p.g] = (out[p.g] ?? 0) + 1;
+  for (const p of px.list) if ((!keep || keep(p)) && passes(q, p.km, p.last)) out[p.g] = (out[p.g] ?? 0) + 1;
   matchCache.set(key, { list: px.list, v: out });
   if (matchCache.size > 60) matchCache.delete(matchCache.keys().next().value as string);
   return out;
@@ -275,16 +319,17 @@ function linesOf(byKm: GwDevice[]): GwLines {
 }
 
 /** `lite` = pentru hartă: fără lista completă a contoarelor (`list`), doar ce trebuie ca să se deseneze antena și liniile ei. */
-export async function gatewayDetail(id: string, lite = false, q: GwQuery = NO_QUERY): Promise<GwDetail | null> {
+export async function gatewayDetail(id: string, lite = false, q: GwQuery = NO_QUERY, v?: Viewer): Promise<GwDetail | null> {
   const [sum, gdoc, px, idx] = await Promise.all([
-    gatewaySummary(),
+    v ? mapSummary(v) : gatewaySummary(),
     (await col<Document>(GATEWAYS)).findOne({ _id: id as never }, { projection: { rc: 1 } }),
     pairIndex(),
     meterIndex(),
   ]);
-  const pairs = px.byG.get(id) ?? [];
+  const keep = await pairFilter(v);
+  const pairs = keep ? (px.byG.get(id) ?? []).filter(keep) : px.byG.get(id) ?? [];
   const row = sum.rows.find((r) => r.id === id);
-  if (!gdoc || !row) return null;
+  if (!row || (!gdoc && !row.silent)) return null; // antenă doar în lista din SCADA: fișă goală (încă n-a trimis nimic la noi)
   const { c } = idx;
   const devices: GwDevice[] = pairs.map((p) => {
     const i = p.mi >= 0 ? p.mi : undefined;
@@ -308,7 +353,7 @@ export async function gatewayDetail(id: string, lite = false, q: GwQuery = NO_QU
   const byKm = [...withKm].sort((a, b) => (a.km as number) - (b.km as number));
   const withRssi = inF.filter((d) => d.rssi !== null).sort((a, b) => (b.rssi as number) - (a.rssi as number));
   const names = new Map(devices.map((d) => [d.id, d.name]));
-  const recent = ((gdoc.rc as Recent[] | undefined) ?? []).slice().reverse().map((x) => ({ ...x, name: names.get(x.m) ?? x.m }));
+  const recent = ((gdoc?.rc as Recent[] | undefined) ?? []).filter((x) => !keep || names.has(x.m)).reverse().map((x) => ({ ...x, name: names.get(x.m) ?? x.m }));
   return {
     gateway: row, devicesTotal: all.length, devicesIn: inF.length, bands, bandsUnknown, recent,
     nearest: byKm[0] ?? null, farthest: byKm.length ? byKm[byKm.length - 1] : null,

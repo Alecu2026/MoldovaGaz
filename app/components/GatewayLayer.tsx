@@ -346,7 +346,7 @@ export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa
       {sum && (
         <div ref={overlay} className="gw-overlay">
           {rows.filter((g) => g.la !== null && g.lo !== null).map((g) => (
-            <button key={g.id} type="button" data-la={g.la ?? 0} data-lo={g.lo ?? 0} className={`gw-pin gw-${g.state}${g.id === sel ? " gw-sel" : ""}`} title={basic ? `${g.name} · ${ago(g.last, now) || "fără activitate"}` : match ? `${g.name} · ${nf.format(match[g.id] ?? 0)} din ${nf.format(g.devices)} contoare în filtru` : `${g.name} · ${nf.format(g.devices)} contoare`} aria-label={basic ? `Antenă ${g.name}` : `Antenă ${g.name}, ${nf.format(match ? match[g.id] ?? 0 : g.devices)} contoare${match ? " în filtru" : ""}`} onClick={() => pickGw(g.id)}>
+            <button key={g.id} type="button" data-la={g.la ?? 0} data-lo={g.lo ?? 0} className={`gw-pin gw-${g.state}${g.id === sel ? " gw-sel" : ""}`} title={g.silent ? `${g.name} · fără mesaje la noi` : basic ? `${g.name} · ${ago(g.last, now) || "fără activitate"}` : match ? `${g.name} · ${nf.format(match[g.id] ?? 0)} din ${nf.format(g.devices)} contoare în filtru` : `${g.name} · ${nf.format(g.devices)} contoare`} aria-label={basic ? `Antenă ${g.name}` : `Antenă ${g.name}, ${nf.format(match ? match[g.id] ?? 0 : g.devices)} contoare${match ? " în filtru" : ""}`} onClick={() => pickGw(g.id)}>
               <span />
             </button>
           ))}

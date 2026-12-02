@@ -2149,4 +2149,6 @@
 "Token revocat":["Token revoked","Токен отозван"],
 "Datele unui raport citite din exterior (cu token)":["Report data read externally (with token)","Данные отчёта прочитаны извне (по токену)"],
 "Citit din exterior":["Read externally","Прочитано извне"],
-"), generat la {} de {}.":["), generated on {} by {}.","), создан {} пользователем {}."]}
+"), generat la {} de {}.":["), generated on {} by {}.","), создан {} пользователем {}."],
+"{} · fără mesaje la noi":["{} · no messages to us","{} · нет сообщений к нам"],
+"fără mesaje la noi":["no messages to us","нет сообщений к нам"]}
