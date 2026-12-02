@@ -2,7 +2,6 @@ import { Suspense } from "react";
 import AppNav from "@/app/components/AppNav";
 import AppShell from "@/app/components/AppShell";
 import LogoutButton from "@/app/components/LogoutButton";
-import LangSwitcher from "@/app/components/LangSwitcher";
 import AuditTracker from "@/app/components/AuditTracker";
 import ImpersonationNotice from "@/app/components/ImpersonationNotice";
 import NotifBell from "@/app/components/NotifBell";
@@ -35,7 +34,6 @@ async function Who() {
   return (
     <div className="who">
       {user.notify.length > 0 && <NotifBell />}
-      <LangSwitcher />
       <span title={user.email}>{user.email}</span>
       <LogoutButton />
     </div>

@@ -302,7 +302,7 @@ export function buildDocs(devices: Dev[], billing: Bill[], latest: Map<string, T
       return Number.isFinite(t) && t >= 946_684_800_000 && t <= 4e12 ? Math.round(t) : null;
     };
     if (bill) fl |= FLAG.BILLED;
-    fl |= reportBits(d.name, { defected: av(l, "SERVER_ATTRIBUTE", "defected"), spid: av(l, "SERVER_ATTRIBUTE", "SPID"), metcitire: av(l, "SERVER_ATTRIBUTE", "METCITIRE:") });
+    fl |= reportBits(d.name, d.type, { defected: av(l, "SERVER_ATTRIBUTE", "defected"), spid: av(l, "SERVER_ATTRIBUTE", "SPID"), metcitire: av(l, "SERVER_ATTRIBUTE", "METCITIRE:") });
     const group = dupGroup.get(id);
     if (group) fl |= FLAG.DUP;
 

@@ -1649,5 +1649,15 @@ button.badge-btn:hover {
 /* limba aleasă (EN / RU): pagina apare după traducere */
 .i18n-wait body { visibility: hidden; }
 
-/* alegerea limbii: doar cât cele trei butoane */
-.who .seg[data-no-i18n] { align-self: flex-start; width: max-content; }
+/* alegerea limbii (RO / EN / RU): sus, sub antetul meniului; pe telefon și în bara de sus */
+.side-lang { flex: none; display: flex; justify-content: center; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.side-lang .seg { width: max-content; }
+.side-lang .seg button, .mbar .seg button { height: 30px; padding: 0 14px; font-size: 12.5px; }
+.mbar .seg { flex: none; }
+.mbar .seg button { padding: 0 10px; }
+@media (min-width: 761px) {
+  .shell[data-collapsed="true"] .side-lang { padding: 6px 4px; }
+  .shell[data-collapsed="true"] .side-lang .seg { flex-direction: column; }
+  .shell[data-collapsed="true"] .side-lang .seg button { height: 26px; padding: 0 9px; font-size: 11px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .shell[data-collapsed="true"] .side-lang .seg button:last-child { border-bottom: 0; }
+}

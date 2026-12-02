@@ -3,6 +3,7 @@
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import BrandMark from "./BrandMark";
+import LangSwitcher from "./LangSwitcher";
 
 /**
  * Cadrul aplicației: meniu lateral (sidebar) în loc de bara de sus cu toate paginile.
@@ -42,6 +43,8 @@ export default function AppShell({ nav, who, children }: { nav: React.ReactNode;
           </div>
           <button type="button" className="side-btn side-close" onClick={() => setMobileFor(null)} aria-label="Închide meniul"><Chevron left /></button>
         </div>
+        {/* limba, mereu sus: sub antetul meniului (pe telefon și în bara de sus) */}
+        <div className="side-lang"><LangSwitcher /></div>
         <div className="side-body" id="sidebar-body" onClick={(e) => { if ((e.target as HTMLElement).closest("a")) setMobileFor(null); }}>
           {nav}
           <div className="side-foot">{who}</div>
@@ -53,6 +56,7 @@ export default function AppShell({ nav, who, children }: { nav: React.ReactNode;
           <button type="button" className="side-btn" onClick={() => setMobileFor(path)} aria-label="Deschide meniul" aria-expanded={mobileOpen} aria-controls="sidebar"><Burger /></button>
           <div className="brand-mark"><BrandMark size={16} /></div>
           <span className="mbar-title">Moldovagaz</span>
+          <LangSwitcher style={{ marginLeft: "auto" }} />
         </div>
         {children}
       </div>

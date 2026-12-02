@@ -2,7 +2,8 @@ import { FLAG } from "./meter-shared";
 
 /**
  * «Raport Activitate» și «Raport Module: Active / Instalate», EXACT ca în dashboard-ul MoldovaGaz din SCADA (widgeturile `moldovagaz.last1_7days` și `moldovagaz.raport_active`):
- *  - Total Module = dispozitivele al căror nume începe cu «S» și care NU sunt defectate (atributul `defected` ≠ "true");
+ *  - raportul din SCADA numără doar dispozitivele din aliasul «MoldovaGaz»: profilurile din REPORT_PROFILES (grupurile «Defectate_*» nu intră);
+ *  - Total Module = dintre ele, cele al căror nume începe cu «S» și care NU sunt defectate (atributul `defected` ≠ "true");
  *  - Instalate = din ele, cele cu SPID valid (nu gol, fără «na») și metodă de citire DIST sau KONT (atributul `METCITIRE:`); DIST și KONT se numără separat;
  *  - activitatea = lastActivityTime (atributul din SCADA): activ 24 h (diferență ≤ 1 zi) · avertizare 1–7 zile · critic peste 7 zile; «Active / Săptămână» = activ 24 h + avertizare;
  *    instalatele fără nicio activitate nu intră în niciuna dintre trepte.
@@ -50,8 +51,14 @@ export function activityReport(st: Cols, idx: ArrayLike<number> | null, now: num
   return r;
 }
 
-/** Biții raportului pentru un contor (calculați la sincronizare din atributele SCADA). */
-export function reportBits(name: string, attrs: { defected: string | null; spid: string | null; metcitire: string | null }): number {
+/** Profilurile de dispozitiv din aliasul «MoldovaGaz» al dashboard-ului din SCADA (filtrul deviceTypes al raportului). */
+export const REPORT_PROFILES: readonly string[] = [
+  "Comrat_Gas_Meter_DP", "Chisinau_Gas_Meter_DP", "Cahul_Gas_Meter_DP", "Cimislia_Gas_Meter_DP", "Edinet_Gas_Meter_DP", "Taraclia_Gas_Meter_DP", "Jooby_Gas_Meter_DP", "Floresti_Gas_Meter_DP", "StefanVoda_Gas_Meter_DP", "Ialoveni_Gas_Meter_DP",
+];
+
+/** Biții raportului pentru un contor (calculați la sincronizare din profil, nume și atributele SCADA). */
+export function reportBits(name: string, profile: string, attrs: { defected: string | null; spid: string | null; metcitire: string | null }): number {
+  if (!REPORT_PROFILES.includes(profile)) return 0;
   const startsWithS = name.toLowerCase().startsWith("s");
   const notDefected = (attrs.defected ?? "").toLowerCase().trim() !== "true";
   if (!startsWithS || !notDefected) return 0;
