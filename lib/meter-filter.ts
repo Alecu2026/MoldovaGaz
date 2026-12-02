@@ -92,10 +92,10 @@ export const toggleIn = (s: string, v: string): string => {
   return fromList(l.includes(v) ? l.filter((x) => x !== v) : [...l, v]);
 };
 
-export type SortKey = "ts" | "dev" | "br" | "gw" | "rssi" | "snr" | "val" | "bat" | "dc" | "fc" | "mg";
+export type SortKey = "ts" | "dev" | "br" | "gw" | "rssi" | "snr" | "val" | "bat" | "dc" | "fc" | "mg" | "cal" | "ccb";
 export type Sort = { key: SortKey; dir: 1 | -1 };
 export const DEFAULT_SORT: Sort = { key: "ts", dir: -1 };
-const SORT_KEYS: SortKey[] = ["ts", "dev", "br", "gw", "rssi", "snr", "val", "bat", "dc", "fc", "mg"];
+const SORT_KEYS: SortKey[] = ["ts", "dev", "br", "gw", "rssi", "snr", "val", "bat", "dc", "fc", "mg", "cal", "ccb"];
 
 export type FilterResult = {
   /** indecșii rândurilor care trec de filtre, în ordinea cerută */
@@ -361,6 +361,8 @@ function sortIdx(st: MeterStore, idx: Int32Array, sort: Sort): Int32Array {
     case "dc": key = (i) => st.dc[i]; break;
     case "fc": key = (i) => (st.fc[i] < 0 ? NaN : st.fc[i]); break;
     case "mg": key = (i) => st.mg[i]; break;
+    case "cal": key = (i) => st.cal[i]; break;
+    case "ccb": key = (i) => st.ccb[i]; break;
     default: key = (i) => st.val[i];
   }
   return idx.sort((a, b) => {

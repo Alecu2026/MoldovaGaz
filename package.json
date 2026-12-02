@@ -12,6 +12,7 @@
     "sync:meters": "tsx scripts/sync-meters.ts",
     "sync:sources": "tsx scripts/sync-sources.ts",
     "analyze:nights": "tsx scripts/analyze-nights.ts",
+    "i18n:missing": "tsx scripts/i18n-extract.ts",
     "analyze:loss": "tsx scripts/analyze-loss.ts",
     "report:monthly": "tsx scripts/monthly-report.ts",
     "photos:pull": "tsx scripts/pull-photos.ts",

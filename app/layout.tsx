@@ -1,5 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import Translator from "./components/Translator";
+
+/** ascunde pagina pentru o clipă când limba aleasă nu e româna, ca să nu se vadă textul românesc înainte de traducere (cel mult 2,5 s) */
+const I18N_WAIT = "try{var l=localStorage.getItem('mg:lang');if(l==='en'||l==='ru'){var h=document.documentElement;h.classList.add('i18n-wait');setTimeout(function(){h.classList.remove('i18n-wait')},2500)}}catch(e){}";
 
 export const metadata: Metadata = {
   title: { default: "Moldovagaz", template: "%s · Moldovagaz" },
@@ -21,8 +25,14 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="ro">
-      <body>{children}</body>
+    <html lang="ro" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: I18N_WAIT }} />
+      </head>
+      <body>
+        {children}
+        <Translator />
+      </body>
     </html>
   );
 }

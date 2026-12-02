@@ -236,6 +236,23 @@ export function mergeDerive(existing: MeterDocIng | null, id: string, msg: Integ
   return { doc, status };
 }
 
+/**
+ * Contor cu citiri venite direct, mai noi decât cele din SCADA: sincronizarea NU îi dă citirile înapoi, dar trebuie să-i REÎMPROSPĂTEZE datele care vin doar din SCADA și facturare (litri la
+ * instalare, SPID, metodă de citire, «defected», coordonate, data calibrării, «CC&B update», facturarea, profilul). Altfel, la contoarele care transmit des, acele date rămâneau înghețate pentru totdeauna.
+ * Telemetria: pe fiecare cheie rămâne valoarea cu momentul cel mai nou. Atributele calculate din mesaje (c_couterPulse, c_Volume_m3) rămân. Întoarce null dacă nu se schimbă nimic.
+ */
+export function refreshFromScada(existing: MeterDocIng, scada: MeterDoc, now: Date): MeterDocIng | null {
+  const tel: MeterDoc["tel"] = { ...scada.tel };
+  for (const [k, e] of Object.entries(existing.tel)) if (!tel[k] || e.t >= tel[k].t) tel[k] = e;
+  const attrs: MeterDoc["attrs"] = { ...(existing.attrs ?? {}), ...scada.attrs };
+  for (const k of ["c_couterPulse", "c_Volume_m3"]) if (existing.attrs?.[k] !== undefined) attrs[k] = existing.attrs[k];
+  const base: MeterDocIng = { ...scada, tel, attrs };
+  const empty: IntegrationMsg = { id: existing._id, name: null, eui: null, tb: {}, bill: null, attrs: {}, tel: {} };
+  const doc = mergeDerive(base, existing._id, empty, now).doc;
+  doc.ing = existing.ing;
+  return doc.h === existing.h ? null : doc;
+}
+
 /** Când sincronizarea din SCADA NU are voie să suprascrie un contor: datele lui venite prin integrare sunt la fel de noi sau mai noi decât cele din SCADA. */
 export function ingestIsNewer(existing: { ing?: number; s?: { t?: number } } | undefined, scadaReadingTs: number): boolean {
   if (!existing || typeof existing.ing !== "number") return false;

@@ -16,7 +16,7 @@ import { buildDocs, fetchBilling, fetchDevices, fetchLatest, fetchLorawan, type 
 import { validCoords } from "../lib/meter-shared";
 import { writeSources } from "../lib/source-sync";
 import { appendReadings } from "../lib/meter-readings";
-import { ingestIsNewer } from "../lib/integration";
+import { ingestIsNewer, refreshFromScada, type MeterDocIng } from "../lib/integration";
 import { maybeAnalyze } from "../lib/night-job";
 
 const log = (m: string) => console.log(`[${new Date().toISOString()}] ${m}`);
@@ -135,6 +135,20 @@ async function main() {
     const keptIngest = fresh.filter((d) => existing.get(d._id)?.h !== d.h && ingestIsNewer(existing.get(d._id), d.s.t)).length;
     if (keptIngest) log(`integrare: ${keptIngest} contoare păstrate (datele primite direct sunt mai noi decât cele din SCADA)`);
     const changed = fresh.filter((d) => existing.get(d._id)?.h !== d.h && !ingestIsNewer(existing.get(d._id), d.s.t));
+    // la contoarele păstrate se reîmprospătează totuși datele care vin doar din SCADA / facturare (citirile venite direct rămân)
+    const kept = new Map(fresh.filter((d) => existing.get(d._id)?.h !== d.h && ingestIsNewer(existing.get(d._id), d.s.t)).map((d) => [d._id, d]));
+    const keptIds = [...kept.keys()];
+    let refreshed = 0;
+    for (let i = 0; i < keptIds.length; i += 1000) {
+      const full = (await coll.find({ _id: { $in: keptIds.slice(i, i + 1000) } }).toArray()) as unknown as MeterDocIng[];
+      const ops = full.flatMap((old) => {
+        const next = refreshFromScada(old, kept.get(old._id)!, new Date());
+        // filtrul pe `h`: dacă între timp a mai venit un mesaj (procesul de integrare a rescris contorul), nu îl călcăm; se reia la sincronizarea următoare
+        return next ? [{ replaceOne: { filter: { _id: old._id, h: old.h }, replacement: next as never } }] : [];
+      });
+      if (ops.length) refreshed += (await coll.bulkWrite(ops, { ordered: false })).modifiedCount;
+    }
+    if (kept.size) log(`integrare: la ${refreshed} din ele s-au reîmprospătat datele din SCADA / facturare`);
     for (let i = 0; i < changed.length; i += 1000) {
       await coll.bulkWrite(changed.slice(i, i + 1000).map((d) => ({ replaceOne: { filter: { _id: d._id }, replacement: d as never, upsert: true } })), { ordered: false });
     }

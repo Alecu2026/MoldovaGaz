@@ -1,5 +1,6 @@
 "use client";
 
+import LangSwitcher from "./LangSwitcher";
 import "@fontsource/roboto/latin-400.css";
 import "@fontsource/roboto/latin-500.css";
 import "@fontsource/roboto/latin-ext-400.css";
@@ -244,6 +245,7 @@ export default function AntennaApp({ canHome = false, canEdit = true, initial }:
             <Btn n="more_vert" label="Meniu" className="tbx-white" onClick={() => setMenu(!menu)} />
             {menu && (
               <div className="tbx-menu tbx-menu-r" role="menu">
+                <div className="tbx-mi"><LangSwitcher /></div>
                 {canHome && <Link className="tbx-mi" href="/" role="menuitem"><Ico n="home" /> Moldovagaz</Link>}
                 <Link className="tbx-mi" href="/securitate" role="menuitem"><Ico n="visibility" /> Securitate (parola)</Link>
                 <form action={logoutAction} onSubmit={logout}><button type="submit" className="tbx-mi" role="menuitem"><Ico n="logout" /> Sign out</button></form>

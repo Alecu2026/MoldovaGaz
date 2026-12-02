@@ -1645,3 +1645,9 @@ button.badge-btn:hover {
 @media (max-width: 640px) and (display-mode: standalone) {
   .map-stage .map-side { bottom: max(28px, calc(env(safe-area-inset-bottom) + 10px)); }
 }
+
+/* limba aleasă (EN / RU): pagina apare după traducere */
+.i18n-wait body { visibility: hidden; }
+
+/* alegerea limbii: doar cât cele trei butoane */
+.who .seg[data-no-i18n] { align-self: flex-start; width: max-content; }

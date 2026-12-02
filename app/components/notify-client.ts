@@ -1,5 +1,7 @@
 "use client";
 
+import { LANG_KEY, isLang, type Lang } from "@/lib/i18n/core";
+
 /**
  * Ajutoare pentru notificări în browser: sunetul propriu al aplicației (două tonuri, fără fișier audio), abonarea / dezabonarea la push și starea dispozitivului.
  * Sunetul se aude doar când aplicația e deschisă; când e închisă, notificarea sosește prin sistem (cu sunetul implicit al telefonului / calculatorului).
@@ -66,12 +68,22 @@ export async function enablePush(publicKey: string): Promise<string | null> {
     const reg = (await registerSw()) ?? (await navigator.serviceWorker.ready);
     await navigator.serviceWorker.ready;
     const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(publicKey) }));
-    const r = await fetch("/api/notifications/subscribe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subscription: sub.toJSON() }) });
+    const r = await fetch("/api/notifications/subscribe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subscription: sub.toJSON(), lang: deviceLang() }) });
     if (!r.ok) return "Serverul a refuzat abonamentul.";
     return null;
   } catch (e) {
     return `Nu am putut activa notificările (${(e as Error).message || "eroare"}).`;
   }
+}
+/** Limba aleasă pe acest dispozitiv (pentru notificările trimise de server). */
+export function deviceLang(): Lang {
+  try { const v = localStorage.getItem(LANG_KEY); return isLang(v) ? v : "ro"; } catch { return "ro"; }
+}
+/** După schimbarea limbii: spune serverului în ce limbă să trimită notificările pe acest dispozitiv (dacă e abonat). */
+export async function syncPushLang(lang: Lang): Promise<void> {
+  const sub = await currentSub();
+  if (!sub) return;
+  await fetch("/api/notifications/subscribe", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: sub.endpoint, lang }) }).catch(() => undefined);
 }
 export async function disablePush(): Promise<void> {
   const sub = await currentSub();

@@ -1,3 +1,4 @@
+import { localize } from "./i18n/server";
 import type { Db } from "mongodb";
 import { viewerFromDoc, type Viewer } from "./access";
 import { DAY, gatewayDown, gatewayDrop, silentByZone, silentProblem, type Day } from "./alert-rules";
@@ -110,11 +111,12 @@ export async function deliver(db: Db, send: Sender, ev: { type: NotifyType; key:
   const res = { users: ids.length, sent: 0, gone: 0, failed: 0 };
   if (!ids.length) return res;
   const subs = await db.collection<{ _id: unknown; userId: string } & PushSub>(SUBS_COLLECTION).find({ userId: { $in: ids } }).toArray();
-  const payload = JSON.stringify({ title: ev.title, body: ev.body, url: "/notificari", tag: ev.key, level: ev.level, type: ev.type } satisfies PushPayload);
+  // fiecare dispozitiv primește notificarea în limba aleasă pe el (salvată cu abonamentul)
+  const payloadFor = (lang?: string) => JSON.stringify({ title: localize(ev.title, lang), body: localize(ev.body, lang), url: "/notificari", tag: ev.key, level: ev.level, type: ev.type } satisfies PushPayload);
   const dead: unknown[] = [];
   for (let i = 0; i < subs.length; i += 10) {
     await Promise.all(subs.slice(i, i + 10).map(async (s) => {
-      const r = await send({ endpoint: s.endpoint, keys: s.keys }, payload);
+      const r = await send({ endpoint: s.endpoint, keys: s.keys }, payloadFor((s as { lang?: string }).lang));
       if (r === "ok") res.sent++; else if (r === "gone") { res.gone++; dead.push(s._id); } else res.failed++;
     }));
   }

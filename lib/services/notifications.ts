@@ -1,4 +1,6 @@
 import "server-only";
+import { localize } from "../i18n/server";
+import type { Lang } from "../i18n/core";
 import { createHash } from "node:crypto";
 import { eventVisible, type NotifyEvent, type NotifyType } from "../notify";
 import { EVENTS_COLLECTION, deliver } from "../alert-job";
@@ -34,8 +36,12 @@ export async function listFor(user: SessionUser): Promise<NotifList> {
 }
 
 const subId = (endpoint: string) => createHash("sha256").update(endpoint).digest("hex").slice(0, 32);
-export async function saveSub(userId: string, sub: PushSub, ua: string): Promise<void> {
-  await (await getDb()).collection(SUBS_COLLECTION).updateOne({ _id: subId(sub.endpoint) as never }, { $set: { userId, endpoint: sub.endpoint, keys: sub.keys, ua: ua.slice(0, 200), at: new Date() } }, { upsert: true });
+export async function saveSub(userId: string, sub: PushSub, ua: string, lang: Lang = "ro"): Promise<void> {
+  await (await getDb()).collection(SUBS_COLLECTION).updateOne({ _id: subId(sub.endpoint) as never }, { $set: { userId, endpoint: sub.endpoint, keys: sub.keys, lang, ua: ua.slice(0, 200), at: new Date() } }, { upsert: true });
+}
+/** Limba aleasă pe dispozitiv s-a schimbat (doar abonamentele proprii). */
+export async function setSubLang(userId: string, endpoint: string, lang: Lang): Promise<void> {
+  await (await getDb()).collection(SUBS_COLLECTION).updateOne({ _id: subId(endpoint) as never, userId }, { $set: { lang } });
 }
 export async function removeSub(userId: string, endpoint: string): Promise<void> {
   await (await getDb()).collection(SUBS_COLLECTION).deleteOne({ _id: subId(endpoint) as never, userId });
@@ -49,10 +55,10 @@ export async function sendTest(user: SessionUser): Promise<{ sent: number; gone:
   const db = await getDb();
   const subs = await db.collection<{ _id: unknown; userId: string } & PushSub>(SUBS_COLLECTION).find({ userId: user.id }).toArray();
   const send = await webPushSender(db);
-  const payload = JSON.stringify({ title: "Notificare de probă", body: "Așa vor arăta și sună notificările despre probleme.", url: "/notificari", tag: "test", level: "warn", type: "test" });
+  const payloadFor = (lang?: string) => JSON.stringify({ title: localize("Notificare de probă", lang), body: localize("Așa vor arăta și sună notificările despre probleme.", lang), url: "/notificari", tag: "test", level: "warn", type: "test" });
   const res = { sent: 0, gone: 0, failed: 0 };
   const dead: unknown[] = [];
-  for (const s of subs) { const r = await send({ endpoint: s.endpoint, keys: s.keys }, payload); if (r === "ok") res.sent++; else if (r === "gone") { res.gone++; dead.push(s._id); } else res.failed++; }
+  for (const s of subs) { const r = await send({ endpoint: s.endpoint, keys: s.keys }, payloadFor((s as { lang?: string }).lang)); if (r === "ok") res.sent++; else if (r === "gone") { res.gone++; dead.push(s._id); } else res.failed++; }
   if (dead.length) await db.collection(SUBS_COLLECTION).deleteMany({ _id: { $in: dead as never[] } });
   return res;
 }

@@ -9,7 +9,7 @@ import { aggregate, makeCtx, FRESH_EDGES } from "../lib/meter-aggregate";
 import { NO_FILTERS, activeFilters, filtersFromParams, periodStarts, runFilter, sortFromParams, toQuery as mToQuery, type Filters, type Sort } from "../lib/meter-filter";
 import { MeterStore } from "../lib/meter-store";
 import { ALERT_FLAGS, FLAG, PROBLEM_FLAGS, XSTR, activityOf, safeTs, isStatusOk, validCoords, type ColsWire, type DatasetWire, type DeltaWire } from "../lib/meter-shared";
-import { buildDocs, fetchDevices, type Bill, type Dev } from "../lib/meter-sync";
+import { buildDocs, fetchDevices, type Bill, type Dev, TS_KEYS, SERVER_KEYS, CLIENT_KEYS } from "../lib/meter-sync";
 import { assertReadOnly, tbCustomerDevices } from "../lib/thingsboard";
 import { pack, unpack, type Pts } from "../lib/meter-history";
 import { addressLinks, boundsOf, buildClusters, samePlace, latFromY, lonFromX, mapLinks, mercX, mercY, worldSize } from "../lib/geo";
@@ -30,11 +30,14 @@ import { DAY as GDAY, buildStats, dayRange, foldDays, type DayAgg, type GwSum } 
 import { eventToMsg, gatewaysOf, looksLikeEvent, looksLikeUplink, nameKey, uplinkToMsg } from "../lib/integration-uplink";
 import { pokBody, pokConfig, pokKey, pokQuery, pokRowOf, sqlStr } from "../lib/oracle-pok";
 import { coalescer } from "../lib/coalesce";
+import { makeTranslator, type Dict } from "../lib/i18n/core";
+import { missingTranslations, uiStrings } from "./i18n-extract";
+import { localize } from "../lib/i18n/server";
 import { activityReport, reportBits } from "../lib/meter-activity-report";
 import { MinuteAcc, emptyMinute, incidentsOf } from "../lib/integration-minutes";
 import { RAW_MAX, channelOf, classify, featuresOf, hourStart, trackOf } from "../lib/uplink-track";
 import { euiOf, uplinkVia } from "../lib/integration-uplink";
-import { MAX_BATCH, isStaleFcnt, isStaleUplink, ingestIsNewer, mergeDerive, mergeMsgs, normTs, parseMessage, type MeterDocIng } from "../lib/integration";
+import { MAX_BATCH, isStaleFcnt, isStaleUplink, ingestIsNewer, refreshFromScada, mergeDerive, mergeMsgs, normTs, parseMessage, type MeterDocIng } from "../lib/integration";
 import { MAX_READINGS, appendReadings, readingOf } from "../lib/meter-readings";
 import { DEFECT_PROFILE, GAS_CUSTOMERS } from "../lib/meter-scope";
 import { antennaIdOk, chirpstackFields, chirpstackText, cleanAntennaPatch, cleanNewAntenna, fdtA, parseAntennaQr, queryAntennas, type AntennaRow } from "../lib/antennas";
@@ -568,6 +571,17 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
   const fresh = mergeDerive(null, "11111111-2222-3333-4444-555555555555", byName, new Date(NOW));
   check("integrare: contor nou fără facturare — filiala vine din clientul lui (Comrat 05), volumul și momentul din mesaj", fresh.doc.s.br === "05 · Comrat" && fresh.doc.s.v === 10.5 && fresh.doc.bill === null && fresh.doc.s.t === T);
   check("integrare: un contor cu data în VIITOR (ceas greșit, ex. 2053) NU mai blochează actualizarea din SCADA", !ingestIsNewer({ ing: 5, s: { t: Date.now() + 27 * 365 * 86_400_000 } }, Date.now()) && ingestIsNewer({ ing: 5, s: { t: Date.now() + 600_000 } }, Date.now() - 1000));
+  {
+    const old = { ...d1, ing: 5, tel: { ...d1.tel, Volume_m3_Total: { t: NOW + 1000, v: "9999.000" }, Volume_m3_Total_ts: { t: NOW + 1000, v: "9999.000" } }, attrs: { ...d1.attrs, c_couterPulse: "777" } } as MeterDocIng;
+    const scada = { ...d1, tel: { ...d1.tel, Volume_m3_Total: { t: NOW - 1000, v: "1.000" }, Volume_m3_Total_ts: { t: NOW - 1000, v: "1.000" } }, attrs: { ...d1.attrs, SPID: 8210111590, METCITIRE: "DIST", latitude: 47.1, longitude: 28.5, UPDATED_DATE: "2026-11-29T06:05:00.000Z", c_couterPulse: "1" }, s: { ...d1.s, cl: 1_707_350_400_000 } };
+    const next = refreshFromScada(old, scada, new Date(NOW));
+    check("integrare: la un contor cu citiri directe mai noi, sincronizarea reîmprospătează datele din SCADA (coordonate, SPID / metodă → raport, CC&B, calibrare) fără să dea citirile înapoi; atributele calculate din mesaje și marcajul de integrare rămân; fără schimbări ⇒ nu se scrie",
+      next !== null && next.s.v === 9999 && next.s.la === 47.1 && next.s.lo === 28.5 && next.s.cu === Date.UTC(2026, 10, 29, 6, 5) && next.s.cl === 1_707_350_400_000 && (next.s.fl & FLAG.RPT_INST) !== 0 && (next.s.fl & FLAG.RPT_DIST) !== 0 && next.attrs.c_couterPulse === "777" && next.ing === 5 && refreshFromScada(next, scada, new Date(NOW + 60_000)) === null);
+  }
+  {
+    const f = readFileSync("lib/meter-filter.ts", "utf8"), cols = readFileSync("app/components/meter-columns.ts", "utf8");
+    check("tabel: «Data calibrării» și «CC&B update» se sortează la apăsarea antetului (descrescător, apoi crescător), valorile lipsă rămân la sfârșit", f.includes('case "cal": key = (i) => st.cal[i]') && f.includes('case "ccb": key = (i) => st.ccb[i]') && /col: "cal"[^}]*key: "cal"/.test(cols) && /col: "ccb"[^}]*key: "ccb"/.test(cols));
+  }
   check("integrare: sincronizarea din SCADA nu suprascrie date venite direct, la fel de noi sau mai noi", ingestIsNewer({ ing: 5, s: { t: 2000 } }, 1000) && ingestIsNewer({ ing: 5, s: { t: 2000 } }, 2000) && !ingestIsNewer({ ing: 5, s: { t: 1000 } }, 2000) && !ingestIsNewer({ s: { t: 9000 } }, 1000) && !ingestIsNewer(undefined, 1));
 }
 
@@ -1474,7 +1488,36 @@ async function sectionCoalesce(): Promise<void> {
   check("grupare: fără încărcare o cerere pornește imediat (sub 20 ms)", Date.now() - t0 < 20);
 }
 
-section7.then(() => section8).then(() => sectionNotify).then(() => sectionLw).then(() => sectionCoalesce()).then(() => {
+/** traducerea interfeței (RO → EN / RU) */
+async function sectionI18n(): Promise<void> {
+  const d: Dict = { "Contoare": ["Meters", "Счётчики"], "Se încarcă": ["Loading", "Загрузка"], "{} contoare": ["{} meters", "{} счётчиков"], "{} din {}": ["{} of {}", "{} из {}"], "azi": ["today", "сегодня"], "Consum în {}": ["Consumption: {}", "Расход: {}"], "de la {} la {}": ["to {1} from {0}", "до {1} от {0}"] };
+  const en = makeTranslator(d, "en"), ru = makeTranslator(d, "ru");
+  check("traducere: text exact, cu spațiile de la capete, cu semne la capăt («Contoare:», «Se încarcă…»), șabloane cu variabile (și traducerea variabilei cunoscute), reordonare {0}/{1}, texte lipite cu « · »", en("Contoare") === "Meters" && ru(" Contoare ") === " Счётчики " && en("Contoare:") === "Meters:" && ru("Se încarcă…") === "Загрузка…" && en("12 contoare") === "12 meters" && ru("Consum în azi") === "Расход: сегодня" && en("de la 3 la 9") === "to 9 from 3" && en("Contoare · azi") === "Meters · today");
+  check("traducere: ce nu e în dicționar rămâne (null); șabloanele slabe («{} din {}») prind doar cifre / termeni cunoscuți, nu adrese sau nume", en("Ion Popescu") === null && en("Str. Mare 5") === null && en("1234") === null && en("5 din 10") === "5 of 10" && en("Casa din vale") === null);
+  const dict = JSON.parse(readFileSync("lib/i18n/dict.json", "utf8")) as Dict;
+  const holes = (s: string) => (s.match(/\{\d*\}/g) ?? []).length;
+  const bad = Object.entries(dict).filter(([k, v]) => v.length !== 2 || !v[0] || !v[1] || holes(k) !== holes(v[0]) || holes(k) !== holes(v[1]));
+  check("traducere: dicționarul are, la fiecare intrare, engleza și rusa, cu aceleași variabile ca în română (peste 1.800 de texte)", Object.keys(dict).length > 1800 && bad.length === 0, bad.slice(0, 3).map(([k]) => k).join(" | "));
+  const tr = makeTranslator(dict, "ru"), te = makeTranslator(dict, "en");
+  {
+    // notificările push, în limba dispozitivului
+    const title = "23 contoare nu mai transmit — Comrat", t2 = "1.204 contoare nu mai transmit — filiala 05";
+    const body = "Nu a mai auzit nimic de 7 h (de obicei primește ~120 mesaje pe zi). Aude contoare din 2 zone.";
+    check("notificări push în limba dispozitivului: titlurile și textele (cu cifre, oraș, filială, zone) se traduc în rusă și engleză; româna rămâne neschimbată; numele antenei nu se traduce",
+      localize(title, "ru") === "23 счётчиков перестали передавать — Комрат" && localize(title, "en") === "23 meters stopped transmitting — Comrat" && localize(t2, "ru") === "1.204 счётчиков перестали передавать — филиал 05"
+      && localize(body, "en") === "Nothing heard for 7 h (usually receives ~120 messages a day). It hears meters from 2 areas." && localize("Antena M4_Comrat_Gaz (ac1f09) nu mai primește mesaje", "ru") === "Антенна M4_Comrat_Gaz (ac1f09) перестала получать сообщения"
+      && localize("Notificare de probă", "ru") === "Пробное уведомление" && localize(title, "ro") === title && localize(title, undefined) === title,
+      [localize(title, "ru"), localize(t2, "ru"), localize(body, "en")].join(" | "));
+  }
+  const miss = missingTranslations(".");
+  check("traducere: FIECARE text din interfață (extras din cod: texte, titluri, indicii, șabloane, drepturi, mesaje de eroare) are traducere în engleză și rusă; ce nu e text pentru oameni e în lib/i18n/ignore.json", uiStrings(".").length > 1800 && miss.length === 0, miss.slice(0, 5).map((x) => x.file + ": " + x.s.slice(0, 60)).join(" | "));
+  const attrKeys = [...TS_KEYS, ...SERVER_KEYS, ...CLIENT_KEYS.map((k) => "c_" + k)].map((k) => k.replace(/:$/, ""));
+  const noAttr = attrKeys.filter((k) => tr(k) === null || te(k) === null);
+  check("traducere: fiecare atribut și serie de telemetrie din SCADA (și atributele calculate) are denumire în engleză și rusă", noAttr.length === 0, noAttr.join(", "));
+  check("traducere: textele din meniu, autentificare și Contoare au traducere în ambele limbi", ["Contoare", "Rapoarte", "Autentificare", "Parolă", "Ultima citire", "Data calibrării", "Raport Activitate", "Ieșire", "Se încarcă lista…"].every((s) => tr(s) !== null && te(s) !== null));
+}
+
+section7.then(() => section8).then(() => sectionNotify).then(() => sectionLw).then(() => sectionCoalesce()).then(() => sectionI18n()).then(() => {
   console.log(bad ? `\n${bad} EȘECURI` : "\nToate verificările au trecut.");
   process.exit(bad ? 1 : 0);
 });

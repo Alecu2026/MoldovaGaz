@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import BrandMark from "@/app/components/BrandMark";
 import LoginForm from "./LoginForm";
+import LangSwitcher from "@/app/components/LangSwitcher";
 
 export const metadata: Metadata = { title: "Autentificare" };
 
@@ -19,6 +20,7 @@ export default function LoginPage() {
           </div>
         </div>
         <LoginForm />
+        <div style={{ display: "flex", justifyContent: "center", marginTop: 18 }}><LangSwitcher /></div>
       </div>
     </main>
   );
