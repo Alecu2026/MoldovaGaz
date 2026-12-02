@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { MAX_BODY_BYTES } from "@/lib/integration";
-import { BusyError, accept, countError, startIntegrationWorker } from "@/lib/services/integration";
+import { BusyError, accept, countError, previewItems, startIntegrationWorker } from "@/lib/services/integration";
 import { channelOf, type Channel } from "@/lib/services/uplinks";
 
 /**
@@ -57,12 +57,12 @@ async function readBody(req: Request): Promise<string | "too-large"> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-export async function receive(req: Request, forced: Channel | null = null): Promise<Response> {
+/** Pașii comuni: token, corp (cu gzip, cel mult 8 MB), lista de obiecte. Întoarce fie lista, fie răspunsul de eroare / gol. */
+async function readItems(req: Request): Promise<{ items: unknown[] } | { res: Response }> {
   const token = (process.env.INTEGRATION_TOKEN ?? "").trim();
-  if (token.length < 24) return json({ error: "Integrarea nu e activată (INTEGRATION_TOKEN lipsește sau e prea scurt: minimum 24 de caractere)." }, 503);
+  if (token.length < 24) return { res: json({ error: "Integrarea nu e activată (INTEGRATION_TOKEN lipsește sau e prea scurt: minimum 24 de caractere)." }, 503) };
   const auth = check(req, token);
-  if (!auth.ok) return json({ error: "Token invalid.", reason: auth.why }, 401);
-  startIntegrationWorker(); // sigur de apelat din nou: pornește procesul doar o dată
+  if (!auth.ok) return { res: json({ error: "Token invalid.", reason: auth.why }, 401) };
 
   let text: string | "too-large";
   try {
@@ -70,7 +70,7 @@ export async function receive(req: Request, forced: Channel | null = null): Prom
   } catch {
     text = ""; // gzip stricat: nu e o eroare a expeditorului pe care s-o refuzăm; păstrăm ce avem (nimic) și răspundem normal
   }
-  if (text === "too-large") return json({ error: "Cererea e prea mare (maximum 8 MB).", maxBytes: MAX_BODY_BYTES }, 413);
+  if (text === "too-large") return { res: json({ error: "Cererea e prea mare (maximum 8 MB).", maxBytes: MAX_BODY_BYTES }, 413) };
 
   // orice conținut: JSON (obiect sau listă) sau text oarecare, care se păstrează ca atare
   let items: unknown[];
@@ -80,8 +80,15 @@ export async function receive(req: Request, forced: Channel | null = null): Prom
   } catch {
     items = text.trim() === "" ? [] : [{ __raw: text }];
   }
-  if (items.length === 0) return json({ received: 0, accepted: 0, kept: 0 });
+  if (items.length === 0) return { res: json({ received: 0, accepted: 0, kept: 0 }) };
+  return { items };
+}
 
+export async function receive(req: Request, forced: Channel | null = null): Promise<Response> {
+  const r = await readItems(req);
+  if ("res" in r) return r.res;
+  startIntegrationWorker(); // sigur de apelat din nou: pornește procesul doar o dată
+  const items = r.items;
   try {
     const ch = forced ?? channelOf(req.headers.get("x-integration-channel")?.trim().toLowerCase()) ?? channelOf(new URL(req.url).searchParams.get("channel")?.trim().toLowerCase());
     return json(await accept(items, ch));
@@ -90,5 +97,17 @@ export async function receive(req: Request, forced: Channel | null = null): Prom
     if (e instanceof BusyError) return json({ error: "Server ocupat: reîncearcă.", retryAfter: e.retryAfter }, 503, { "Retry-After": String(e.retryAfter) });
     console.error("[integration] salvarea a eșuat:", (e as Error).message);
     return json({ error: "Nu am putut salva datele: reîncearcă." }, 503, { "Retry-After": "2" });
+  }
+}
+
+/** «Probă» (POST /api/integration/test): aceeași autentificare și același corp, dar nu se salvează nimic; răspunsul spune pe fiecare obiect ce s-ar întâmpla. */
+export async function testReceive(req: Request): Promise<Response> {
+  const r = await readItems(req);
+  if ("res" in r) return r.res;
+  try {
+    return json(await previewItems(r.items));
+  } catch (e) {
+    console.error("[integration/test] eșuat:", (e as Error).message);
+    return json({ error: "Nu am putut verifica lista." }, 500);
   }
 }

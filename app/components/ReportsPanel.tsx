@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { Can } from "@/lib/access";
 import type { ReportRow } from "@/lib/report-readings";
 import OraclePost from "./OraclePost";
+import ExportAccess from "./ExportAccess";
 
 /**
  * Raportul de citiri către facturare (Oracle): alegi data și ora (ex. 01/12/2026 07:00) și generezi un fișier CSV pe locul comun al serverului (REPORT_OUT_DIR), de unde îl
@@ -125,6 +126,8 @@ export default function ReportsPanel({ can }: { can: Can }) {
           {lastAuto ? <> Ultima rulare automată: <b>{atText(lastAuto.at)}</b> — {lastAuto.status === "done" ? `gata, ${nf.format(lastAuto.rows)} rânduri` : lastAuto.status === "running" ? "se generează" : `eroare: ${lastAuto.error ?? "necunoscută"}`} ({dt(lastAuto.createdAt)}).</> : " Încă nu a rulat nicio dată."}
         </p>
       </section>
+
+      {can.run && <ExportAccess />}
 
       <section className="card" aria-label="Rapoarte generate">
         <header className="card-h"><div><h3>Rapoarte generate</h3><p>cele mai recente 60</p></div></header>

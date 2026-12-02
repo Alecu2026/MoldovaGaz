@@ -22,7 +22,8 @@ export function proxy(req: NextRequest) {
     return res;
   }
   if (!hasSession && !PUBLIC.has(pathname)) return NextResponse.redirect(new URL("/login", req.nextUrl));
-  if (hasSession && pathname === "/login") return NextResponse.redirect(new URL("/", req.nextUrl));
+  // «/login» NU se mai redirecționează doar pentru că există un cookie: cu un cookie expirat / șters din baza de date pagina «/» trimitea la «/login», iar de aici înapoi la «/», la nesfârșit
+  // (browserul «tremura» și nu se putea face nimic). Cine e deja autentificat cu adevărat e trimis mai departe de pagina de login, după ce sesiunea e verificată.
   return NextResponse.next();
 }
 

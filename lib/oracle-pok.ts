@@ -94,5 +94,30 @@ export function pokQuery(r: PokRow): string {
 /** Cheia unei citiri trimise (contor + ziua + indicația): aceeași citire nu se trimite de două ori către Oracle. */
 export const pokKey = (r: PokRow): string => `${r.countId}|${r.dDate}|${r.countlue1}`;
 
+/** Valorile rândului sub numele coloanelor din TMP_DATA_POK (pentru verificarea în Node-RED, înainte de Oracle). */
+export const pokColumns = (r: PokRow): Record<string, string | null> => ({
+  EXTERNAL_ID: r.externalId, DATA_SOURCE: r.dataSource, NEIGH_NAME: r.neighName, OBJEC_NAME: r.objecName, SLAVE_ID: r.slaveId, COUNT_ID: r.countId, COUNTLUE_1: r.countlue1, COUNTLUE_0: r.countlue0, D_DATE: r.dDate,
+  OSB_STATUS: "NEW", FILIAL: r.filial, OTDELEN: r.otdelen, NUM: r.num, KOD_AB: r.kodAb, PHOTO: r.photo, COUNTLUE_2: r.countlue2, SP_ID: r.spId, ACCT_ID: r.acctId, LAST_READ: r.lastRead,
+});
+
+export type VerifyItem = {
+  raport: string; contor: string; serie_radio: string; indicatie_m3: number; data_citirii: string;
+  /** true = toate datele necesare pentru Oracle există */
+  ok: boolean; probleme: string[];
+  coloane: Record<string, string | null> | null; query: string | null;
+};
+/** Un contor din raport ca obiect pentru verificare (lista trimisă la Node-RED). */
+export function verifyItem(raport: string, it: { name: string; radio: string; reading: number; readAt: number; problems: string[] }, row: PokRow | null): VerifyItem {
+  return { raport, contor: it.name, serie_radio: it.radio, indicatie_m3: it.reading, data_citirii: new Date(it.readAt).toISOString(), ok: !!row, probleme: it.problems, coloane: row ? pokColumns(row) : null, query: row ? pokQuery(row) : null };
+}
+
+/** Adresa pentru verificare: doar http / https, cel mult 500 de caractere. */
+export function verifyUrlOf(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (!s || s.length > 500) return null;
+  try { const u = new URL(s); return u.protocol === "http:" || u.protocol === "https:" ? u.toString() : null; } catch { return null; }
+}
+
 /** Corpul cererii către postmgdb. */
 export const pokBody = (query: string): string => JSON.stringify({ query });

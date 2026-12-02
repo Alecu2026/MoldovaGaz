@@ -257,6 +257,33 @@ async function acceptInner(items: unknown[], channel: Channel | null, ctx: Claim
   return { received: items.length, accepted: docs.length + duplicates, kept: kept.length, ...(duplicates ? { duplicates } : {}), ...(reasons.length ? { reasons } : {}) };
 }
 
+export type PreviewItem = { index: number; ok: boolean; meter: string | null; devEUI: string | null; fCnt: number | null; duplicate: boolean; reason?: string };
+export type PreviewResult = { test: true; saved: 0; received: number; accepted: number; kept: number; duplicates: number; items: PreviewItem[] };
+/**
+ * TEST («probă» pentru Node-RED): verifică fiecare obiect dintr-o listă exact ca la primire (format, contor, dublură), dar NU salvează nimic și nu schimbă nicio numărătoare.
+ * «accepted» / «kept» / «duplicates» sunt cele pe care le-ar da primirea adevărată; `items` arată pe fiecare obiect (primele 500) ce s-ar întâmpla.
+ */
+export async function previewItems(items: unknown[]): Promise<PreviewResult> {
+  const now = Date.now();
+  const parsed = items.map((it) => ({ it, p: parseMessage(it, now) }));
+  const keys = parsed.map(({ it, p }) => (p.ok ? trackOf(p.msg, it, null)?.key ?? null : null));
+  const known = await knownUplinks([...new Set(keys.filter((k): k is string => !!k))]);
+  const r = parsed.some((x) => x.p.ok && !x.p.msg.id) ? await resolver() : null;
+  const seen = new Set<string>();
+  let accepted = 0, kept = 0, duplicates = 0;
+  const out: PreviewItem[] = parsed.map(({ p }, index) => {
+    if (!p.ok) { kept++; return { index, ok: false, meter: null, devEUI: null, fCnt: null, duplicate: false, reason: p.error }; }
+    const k = keys[index], dup = !!k && (known.has(k) || seen.has(k));
+    if (k) seen.add(k);
+    const base = { index, meter: p.msg.name ?? p.msg.id ?? null, devEUI: p.msg.eui ?? null, fCnt: p.msg.fcnt ?? null, duplicate: dup };
+    if (dup) { duplicates++; accepted++; return { ...base, ok: true, reason: "dublură: uplink primit deja (nu se prelucrează încă o dată)" }; }
+    if (!resolveId(p.msg, r)) { kept++; return { ...base, ok: false, reason: "contor necunoscut (nu există în aplicație după id, nume sau devEUI): s-ar păstra pentru mai târziu" }; }
+    accepted++;
+    return { ...base, ok: true };
+  });
+  return { test: true, saved: 0, received: items.length, accepted, kept, duplicates, items: out.slice(0, 500) };
+}
+
 /**
  * Reia din `integration_raw` ce se poate aplica acum (de ex. după ce a apărut contorul sau am adaptat formatul): ce trece validarea merge în cutia de intrare și se
  * șterge din păstrare; restul rămâne. Parcurge TOT ce e păstrat, pagină cu pagină (nu doar primele mesaje: cele de la contoare necunoscute rămân în față și nu au voie
