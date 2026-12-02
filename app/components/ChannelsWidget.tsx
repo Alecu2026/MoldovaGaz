@@ -100,7 +100,7 @@ export default function ChannelsWidget() {
     ? "Încă nu s-au închis uplink-uri în această perioadă."
     : r.onlyMqtt === 0 && r.onlyHttp === 0
       ? "Canalele sunt la fel: nicio diferență în această perioadă."
-      : `MQTT n-a primit ${nf.format(r.onlyHttp)} uplink-uri (le-a primit doar HTTP); HTTP n-a primit ${nf.format(r.onlyMqtt)} (le-a primit doar MQTT).`;
+      : `Pe MQTT n-au ajuns la timp ${nf.format(r.onlyHttp)} uplink-uri (le-a primit doar HTTP)${r.lateMqtt > 0 ? `; din ele ${nf.format(r.lateMqtt)} au ajuns totuși ÎNTÂRZIAT pe MQTT (în medie după ${r.lateMqttAvgMin} min), deci nu s-au pierdut` : ""}. Pe HTTP n-au ajuns la timp ${nf.format(r.onlyMqtt)}${r.lateHttp > 0 ? `; din ele ${nf.format(r.lateHttp)} au ajuns întârziat` : ""}.`;
 
   return (
     <Widget id="channels" defaultH={0} minH={220} ariaLabel="Comparație canale">
@@ -120,7 +120,7 @@ export default function ChannelsWidget() {
       <div className="stats auto" style={{ marginBottom: 8 }}>
         <div className="stat"><div className="k">Uplink-uri distincte</div><div className="v">{r ? nf.format(r.total) : "—"}</div>{r && r.pending > 0 && <div className="s">{nf.format(r.pending)} încă în așteptare</div>}</div>
         <div className="stat"><div className="k">Pe ambele canale</div><div className="v">{r ? nf.format(r.both) : "—"}</div></div>
-        <div className="stat"><div className="k">Doar HTTP</div><div className="v" style={{ color: r && r.onlyHttp ? "#d03b3b" : undefined }}>{r ? nf.format(r.onlyHttp) : "—"}</div><div className="s">lipsesc de pe MQTT (se pierd pe MQTT)</div></div>
+        <div className="stat"><div className="k">Doar HTTP</div><div className="v" style={{ color: r && r.onlyHttp ? "#d03b3b" : undefined }}>{r ? nf.format(r.onlyHttp) : "—"}</div><div className="s">n-au ajuns pe MQTT la timp{r && r.lateMqtt > 0 ? ` · ${nf.format(r.lateMqtt)} au venit târziu (~${r.lateMqttAvgMin} min), pierdute: ${nf.format(Math.max(0, r.onlyHttp - r.lateMqtt))}` : ""}</div></div>
         <div className="stat"><div className="k">Doar MQTT</div><div className="v" style={{ color: r && r.onlyMqtt ? "#d03b3b" : undefined }}>{r ? nf.format(r.onlyMqtt) : "—"}</div><div className="s">lipsesc de pe HTTP</div></div>
         <div className="stat"><div className="k">A primit MQTT</div><div className="v">{r ? pct(r.mqttPct) : "—"}</div></div>
         <div className="stat"><div className="k">A primit HTTP</div><div className="v">{r ? pct(r.httpPct) : "—"}</div></div>

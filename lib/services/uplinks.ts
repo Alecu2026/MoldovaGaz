@@ -55,29 +55,163 @@ async function ensureIndexes(): Promise<void> {
  * Pune în evidență uplink-urile primite: pe fiecare canal se ține PRIMA dată când a venit (`ch.mqtt` / `ch.http`), plus conținutul mesajului cât uplink-ul e «deschis».
  * Aruncă dacă scrierea eșuează (⇒ expeditorul reîncearcă; e idempotent).
  */
-export async function trackUplinks(items: UplinkTrack[], now: number): Promise<void> {
-  if (!items.length) return;
+type Entry = { u: UplinkTrack; at: number };
+async function writeTracks(entries: Entry[]): Promise<void> {
+  if (!entries.length) return;
   await ensureIndexes();
   const coll = await col<Document>(UPLINKS);
-  const exp = new Date(now + KEEP_HOURS * 3_600_000);
   await coll.bulkWrite(
-    items.map((u) => ({
+    entries.map(({ u, at }) => ({
       updateOne: {
         filter: { _id: u.key as never },
-        update: { $setOnInsert: { eui: u.eui, fcnt: u.fcnt, t: u.t || now, fa: now, open: true, raw: u.raw, gw: u.gw, rssi: u.rssi, dn: u.dn, exp }, $min: { ["ch." + u.ch]: now } },
+        update: { $setOnInsert: { eui: u.eui, fcnt: u.fcnt, t: u.t || at, fa: at, open: true, raw: u.raw, gw: u.gw, rssi: u.rssi, dn: u.dn, exp: new Date(at + KEEP_HOURS * 3_600_000) }, $min: { ["ch." + u.ch]: at } },
         upsert: true,
       },
     })) as never,
-    // fără așteptarea jurnalului (j): mesajele în sine sunt deja salvate durabil în cutia de intrare; la o oprire bruscă s-ar pierde cel mult evidența ultimelor ~100 ms (un mesaj reîncercat
-    // ar fi atunci prelucrat încă o dată, iar aplicarea e idempotentă). Fără asta fiecare cerere aștepta încă o scriere pe disc.
+    // fără așteptarea jurnalului (j): mesajele în sine sunt deja salvate durabil în cutia de intrare; la o oprire bruscă s-ar pierde cel mult evidența ultimelor ~200 ms (un mesaj reîncercat
+    // ar fi atunci prelucrat încă o dată, iar aplicarea e idempotentă).
     { ordered: false, writeConcern: { w: 1 } },
   );
-  // ultimul mesaj de pe fiecare canal (pentru comparație): cel mult o scriere pe secundă și pe proces, nu una la fiecare cerere
+  // ultimul mesaj de pe fiecare canal (pentru comparație): cel mult o scriere pe secundă și pe canal, nu una la fiecare cerere
+  const now = Date.now();
   const lastAt = (globalThis as unknown as { __upLast?: Record<string, number> }); lastAt.__upLast ??= {};
-  const due = [...new Set(items.map((u) => u.ch))].filter((ch) => now - (lastAt.__upLast![ch] ?? 0) >= 1000);
+  const due = [...new Set(entries.map((e) => e.u.ch))].filter((ch) => now - (lastAt.__upLast![ch] ?? 0) >= 1000);
   if (due.length) {
     for (const ch of due) lastAt.__upLast[ch] = now;
     void (await col<Document>(CSTATS)).updateOne({ _id: "last" as never }, { $max: Object.fromEntries(due.map((k) => [k, now])) }, { upsert: true }).catch(() => undefined);
+  }
+}
+
+/** Varianta care așteaptă scrierea (folosită de teste și scripturi). */
+export async function trackUplinks(items: UplinkTrack[], now: number): Promise<void> {
+  await writeTracks(items.map((u) => ({ u, at: now })));
+}
+
+/**
+ * Evidența în FUNDAL: cererea nu mai așteaptă scrierea. Intrările se strâng și se scriu împreună la ~200 ms; dacă scrierea eșuează se reiau (cel mult 300.000 în așteptare).
+ * Dublurile se recunosc oricum imediat, din memorie (`rememberUplinks`), deci evidența întârziată nu face ca un mesaj să fie prelucrat de două ori.
+ */
+const bg = globalThis as unknown as { __upBg?: { buf: Entry[]; timer: ReturnType<typeof setTimeout> | null; busy: boolean } };
+const BG_MAX = 300_000;
+export function enqueueTrack(items: UplinkTrack[], now: number): void {
+  if (!items.length) return;
+  const s = (bg.__upBg ??= { buf: [], timer: null, busy: false });
+  for (const u of items) if (s.buf.length < BG_MAX) s.buf.push({ u, at: now });
+  if (!s.timer && !s.busy) { s.timer = setTimeout(() => void flushTracks(), 200); s.timer.unref?.(); }
+}
+async function flushTracks(): Promise<void> {
+  const s = bg.__upBg;
+  if (!s) return;
+  s.timer = null;
+  if (s.busy || !s.buf.length) return;
+  s.busy = true;
+  const take = s.buf.splice(0, 5000);
+  try {
+    await writeTracks(take);
+  } catch (e) {
+    s.buf.unshift(...take);
+    console.error("[integration] evidența canalelor nu s-a putut scrie (se reia):", (e as Error).message);
+    s.busy = false;
+    s.timer = setTimeout(() => void flushTracks(), 2000); s.timer.unref?.();
+    return;
+  }
+  s.busy = false;
+  if (s.buf.length) { s.timer = setTimeout(() => void flushTracks(), s.buf.length >= 5000 ? 0 : 200); s.timer.unref?.(); }
+}
+
+/**
+ * Cheile uplink-urilor primite recent, ÎN MEMORIE (aplicația rulează într-un singur proces): recunoașterea dublurilor nu mai cere o citire din baza de date la fiecare cerere.
+ * La pornire se încarcă din evidență cheile ultimelor `SEEN_MINUTES` minute; până se termină încărcarea (și pentru chei mai vechi decât fereastra) se citește din baza de date.
+ */
+export const SEEN_MINUTES = Math.floor(num(process.env.INTEGRATION_SEEN_MINUTES, 120, 5, 360));
+type SeenE = { t: number; ch: Channel; both: boolean };
+const seen = globalThis as unknown as { __upSeen?: { map: Map<string, SeenE>; ready: boolean; loading: Promise<void> | null; pruned: number; failedAt: number } };
+const seenState = () => (seen.__upSeen ??= { map: new Map(), ready: false, loading: null, pruned: 0, failedAt: 0 });
+function loadSeen(): void {
+  const s = seenState();
+  if (s.ready || s.loading || Date.now() - s.failedAt < 30_000) return;
+  s.loading = (async () => {
+    const now = Date.now();
+    const coll = await col<Document>(UPLINKS);
+    // indexul TTL pe `exp` (= primirea + KEEP_HOURS) face căutarea ieftină
+    const from = new Date(now + KEEP_HOURS * 3_600_000 - SEEN_MINUTES * 60_000);
+    for await (const d of coll.find({ exp: { $gte: from } }, { projection: { _id: 1, fa: 1, ch: 1 } })) {
+      if (s.map.has(String(d._id))) continue;
+      const ch = (d.ch ?? {}) as { mqtt?: number; http?: number };
+      const both = typeof ch.mqtt === "number" && typeof ch.http === "number";
+      s.map.set(String(d._id), { t: Number(d.fa) || now, ch: (typeof ch.http === "number" && (typeof ch.mqtt !== "number" || ch.http < ch.mqtt)) ? "http" : "mqtt", both });
+    }
+    s.ready = true;
+  })().catch((e) => { s.failedAt = Date.now(); console.error("[integration] încărcarea cheilor recente a eșuat (se folosește baza de date):", (e as Error).message); }).finally(() => { s.loading = null; });
+}
+/** Care chei au mai fost primite: din memorie dacă e încărcată, altfel din baza de date. */
+export async function knownUplinks(keys: string[]): Promise<Set<string>> {
+  const s = seenState();
+  if (!s.ready) { loadSeen(); return existingUplinks(keys); }
+  const out = new Set<string>();
+  for (const k of keys) if (s.map.has(k)) out.add(k);
+  return out;
+}
+/**
+ * Copiile care sosesc PE CELĂLALT CANAL după mai mult decât timpul de așteptare (`INTEGRATION_SETTLE_MINUTES`): mesajul nu s-a pierdut pe acel canal, a fost doar ÎNTÂRZIAT. Comparația îl numărase deja
+ * «doar pe celălalt canal»; aici îl recunoaștem. Se apelează ÎNAINTE de `rememberUplinks`.
+ */
+export type LateEvent = { key: string; ch: Channel; delay: number };
+export function noteArrivals(items: UplinkTrack[], now: number): LateEvent[] {
+  const s = seenState();
+  const out: LateEvent[] = [];
+  for (const u of items) {
+    const e = s.map.get(u.key);
+    if (!e || e.both || e.ch === u.ch) continue;
+    e.both = true;
+    if (now - e.t > SETTLE_MS) out.push({ key: u.key, ch: u.ch, delay: now - e.t });
+  }
+  return out;
+}
+const lq = globalThis as unknown as { __upLate?: { buf: (LateEvent & { at: number })[]; timer: ReturnType<typeof setTimeout> | null } };
+/** Notează în fundal (lot, la 1 s) mesajele sosite târziu: contoare pe oră + marcaj pe mesajul salvat în arhivă. */
+export function enqueueLate(events: LateEvent[], now: number): void {
+  if (!events.length) return;
+  const s = (lq.__upLate ??= { buf: [], timer: null });
+  for (const e of events) if (s.buf.length < 200_000) s.buf.push({ ...e, at: now });
+  if (!s.timer) { s.timer = setTimeout(() => void flushLate(), 1000); s.timer.unref?.(); }
+}
+async function flushLate(): Promise<void> {
+  const s = lq.__upLate;
+  if (!s) return;
+  s.timer = null;
+  const take = s.buf.splice(0, 5000);
+  if (!take.length) return;
+  try {
+    const [gp, cs] = await Promise.all([col<Document>(GAPS), col<Document>(CSTATS)]);
+    const hours = new Map<number, Record<string, number>>();
+    for (const e of take) {
+      const h = hours.get(hourStart(e.at)) ?? {};
+      h["late." + e.ch] = (h["late." + e.ch] ?? 0) + 1;
+      h["lateMs." + e.ch] = (h["lateMs." + e.ch] ?? 0) + e.delay;
+      hours.set(hourStart(e.at), h);
+    }
+    await Promise.all([
+      gp.bulkWrite(take.map((e) => ({ updateOne: { filter: { _id: e.key as never }, update: { $set: { lateAt: e.at, lateMs: e.delay } } } })) as never, { ordered: false }),
+      cs.bulkWrite([...hours].map(([hr, inc]) => ({ updateOne: { filter: { _id: hr as never }, update: { $inc: inc, $setOnInsert: { createdAt: new Date(hr) } }, upsert: true } })) as never, { ordered: false }),
+    ]);
+  } catch (e) {
+    console.error("[integration] mesajele sosite târziu nu s-au putut nota (se reiau):", (e as Error).message);
+    s.buf.unshift(...take);
+    s.timer = setTimeout(() => void flushLate(), 3000); s.timer.unref?.();
+    return;
+  }
+  if (s.buf.length) { s.timer = setTimeout(() => void flushLate(), 200); s.timer.unref?.(); }
+}
+
+/** Marchează cheile ca primite (după ce mesajele sunt salvate). */
+export function rememberUplinks(items: UplinkTrack[], now: number): void {
+  const s = seenState();
+  for (const u of items) if (!s.map.has(u.key)) s.map.set(u.key, { t: now, ch: u.ch, both: false });
+  if (now - s.pruned > 60_000) {
+    s.pruned = now;
+    const cut = now - SEEN_MINUTES * 60_000;
+    for (const [k, e] of s.map) { if (e.t >= cut) break; s.map.delete(k); } // Map păstrează ordinea inserării: cele vechi sunt la început
   }
 }
 
@@ -150,6 +284,8 @@ export type ChannelReport = {
   lastHttp: number | null;
   /** încă în așteptare (nu a trecut timpul în care pot sosi pe celălalt canal) */
   pending: number;
+  /** din «doar pe celălalt canal»: câte au ajuns totuși ÎNTÂRZIAT (după timpul de așteptare) pe canalul care le lipsea, și cu cât, în medie (minute) */
+  lateMqtt: number; lateHttp: number; lateMqttAvgMin: number | null; lateHttpAvgMin: number | null;
   /** contoarele cu cele mai multe diferențe în perioadă */
   byDevice: { name: string; onlyMqtt: number; onlyHttp: number }[];
   /** de când se numără (momentul ultimei resetări), null = de la început */
@@ -189,8 +325,12 @@ export async function channelReport(hours: number): Promise<ChannelReport> {
     gp.aggregate([{ $match: { fa: { $gte: since } } }, { $group: { _id: { eui: "$eui", missing: "$missing" }, n: { $sum: 1 }, dn: { $first: "$dn" } } }], { allowDiskUse: true }).toArray(),
     cs.findOne({ _id: "reset" as never }),
   ]);
-  let both = 0, onlyMqtt = 0, onlyHttp = 0;
-  for (const r of rows) if (typeof r._id === "number") { both += Number(r.both) || 0; onlyMqtt += Number(r.mqtt) || 0; onlyHttp += Number(r.http) || 0; }
+  let both = 0, onlyMqtt = 0, onlyHttp = 0, lateM = 0, lateH = 0, lateMsM = 0, lateMsH = 0;
+  for (const r of rows) if (typeof r._id === "number") {
+    both += Number(r.both) || 0; onlyMqtt += Number(r.mqtt) || 0; onlyHttp += Number(r.http) || 0;
+    const l = (r.late ?? {}) as Record<string, number>, lm = (r.lateMs ?? {}) as Record<string, number>;
+    lateM += Number(l.mqtt) || 0; lateH += Number(l.http) || 0; lateMsM += Number(lm.mqtt) || 0; lateMsH += Number(lm.http) || 0;
+  }
   const total = both + onlyMqtt + onlyHttp;
   const dev = new Map<string, { name: string; onlyMqtt: number; onlyHttp: number }>();
   for (const d of perDev as { _id: { eui: string; missing: Channel }; n: number; dn?: string }[]) {
@@ -205,7 +345,8 @@ export async function channelReport(hours: number): Promise<ChannelReport> {
     httpPct: total ? Math.round(((both + onlyHttp) / total) * 1000) / 10 : null,
     lastMqtt: typeof last?.mqtt === "number" ? last.mqtt : null, lastHttp: typeof last?.http === "number" ? last.http : null,
     resetAt: typeof rst?.at === "number" ? rst.at : null,
-    pending, byDevice: [...dev.values()].sort((a, b) => b.onlyMqtt + b.onlyHttp - (a.onlyMqtt + a.onlyHttp)).slice(0, 10),
+    pending, lateMqtt: lateM, lateHttp: lateH, lateMqttAvgMin: lateM ? Math.round(lateMsM / lateM / 6000) / 10 : null, lateHttpAvgMin: lateH ? Math.round(lateMsH / lateH / 6000) / 10 : null,
+    byDevice: [...dev.values()].sort((a, b) => b.onlyMqtt + b.onlyHttp - (a.onlyMqtt + a.onlyHttp)).slice(0, 10),
     settleMinutes: Math.round((SETTLE_MS / 60_000) * 100) / 100, gapsDays: GAPS_DAYS, gapsMax: GAPS_MAX, gapsStored: stored,
   };
   cache.set(h, { at: Date.now(), v });

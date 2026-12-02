@@ -88,6 +88,13 @@ export default function ColumnFilter({ col, store, all, filters: f, patch }: P) 
           <input className="input cf-in" type="date" value={f.calTo} min={f.calFrom || undefined} onChange={(e) => patch({ calTo: e.target.value })} aria-label="Data calibrării, până la" />
         </div>
       );
+    case "ccb":
+      return (
+        <div className="cf-range" role="group" aria-label="CC&B update">
+          <input className="input cf-in" type="date" value={f.ccbFrom} max={f.ccbTo || undefined} onChange={(e) => patch({ ccbFrom: e.target.value })} aria-label="CC&B update, de la" />
+          <input className="input cf-in" type="date" value={f.ccbTo} min={f.ccbFrom || undefined} onChange={(e) => patch({ ccbTo: e.target.value })} aria-label="CC&B update, până la" />
+        </div>
+      );
     case "la":
       return <Range label="Latitudine" step="0.0001" min={f.laMin} max={f.laMax} onMin={(v) => patch({ laMin: v })} onMax={(v) => patch({ laMax: v })} />;
     case "lo":

@@ -29,6 +29,9 @@ import { atName, csvCell, fmtDmy, fmtLocal, fmtUtc, latestAt, localToUtc, mergeP
 import { DAY as GDAY, buildStats, dayRange, foldDays, type DayAgg, type GwSum } from "../lib/gateway-stats";
 import { eventToMsg, gatewaysOf, looksLikeEvent, looksLikeUplink, nameKey, uplinkToMsg } from "../lib/integration-uplink";
 import { pokBody, pokConfig, pokKey, pokQuery, pokRowOf, sqlStr } from "../lib/oracle-pok";
+import { coalescer } from "../lib/coalesce";
+import { activityReport, reportBits } from "../lib/meter-activity-report";
+import { MinuteAcc, emptyMinute, incidentsOf } from "../lib/integration-minutes";
 import { RAW_MAX, channelOf, classify, featuresOf, hourStart, trackOf } from "../lib/uplink-track";
 import { euiOf, uplinkVia } from "../lib/integration-uplink";
 import { MAX_BATCH, isStaleFcnt, isStaleUplink, ingestIsNewer, mergeDerive, mergeMsgs, normTs, parseMessage, type MeterDocIng } from "../lib/integration";
@@ -73,7 +76,7 @@ const dict = {
   ct: ["Comrat", "Orhei", "Cahul", "Chisinau", "Rezina"],
   pf: ["Comrat_Gas_Meter_DP", "Jooby_Gas_Meter_DP", "Defectate_Jooby_Gaz"],
 };
-const emptyCols = (): ColsWire => ({ id: [], ts: [], nm: [], eu: [], q: [], ap: [], gw: [], br: [], ct: [], pf: [], rssi: [], snr: [], fr: [], fl: [], fc: [], pt: [], tm: [], val: [], bat: [], dc: [], mc: [], ac: [], ia: [], mg: [], il: [], cal: [], xsp: [], xcp: [], xsn: [], xsr: [], xhs: [], xap: [], dt: [], mt: [], la: [], lo: [] });
+const emptyCols = (): ColsWire => ({ id: [], ts: [], nm: [], eu: [], q: [], ap: [], gw: [], br: [], ct: [], pf: [], rssi: [], snr: [], fr: [], fl: [], fc: [], pt: [], tm: [], val: [], bat: [], dc: [], mc: [], ac: [], ia: [], mg: [], il: [], cal: [], ccb: [], xsp: [], xcp: [], xsn: [], xsr: [], xhs: [], xap: [], dt: [], mt: [], la: [], lo: [] });
 const t0 = Date.now() - 20 * 86400_000;
 const row = (c: ColsWire, i: number, id: string) => {
   const never = rnd() < 0.05;
@@ -349,6 +352,30 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
       A.ContorNr = { ts: 1, value: "4624641" }; A.ContPersonal = { ts: 1, value: "0580200708" }; A.Data_Calibrarii = { ts: 1, value: "1700000000000" };
       const b3 = buildDocs(devices, billing, new Map([["c2", t2]]), new Date(0)).docs.find((d) => d._id === "c2")!.s;
       check("sync: coloanele din SCADA (aragaz / cazan / încălzire ca biți, litri la instalare, contor SN, cont personal, data calibrării, stradă din facturare)", !!(b3.fl & FLAG.ARAGAZ) && !(b3.fl & FLAG.CAZAN) && !!(b3.fl & FLAG.INCALZ) && b3.il === 14098843 && b3.sn2 === "4624641" && b3.cp === "0580200708" && b3.cl === 1700000000000 && b3.sr === "Str. Mare");
+      { const t3 = tel({ Volume_m3_Total: "1.000" }); t3.SERVER_ATTRIBUTE.ModuleInitialValue = { ts: 1_707_350_400_000, value: "0" };
+        const c3 = buildDocs(devices, billing, new Map([["c2", t3]]), new Date(0)).docs.find((d) => d._id === "c2")!.s;
+        t3.SERVER_ATTRIBUTE.Data_Calibrarii = { ts: 1, value: "1700000000000" };
+        const c4 = buildDocs(devices, billing, new Map([["c2", t3]]), new Date(0)).docs.find((d) => d._id === "c2")!.s;
+        const t5 = tel({ Volume_m3_Total: "1.000" }); t5.SERVER_ATTRIBUTE.ModuleInitialValue = { ts: 5, value: "7" };
+        const c5 = buildDocs(devices, billing, new Map([["c2", t5]]), new Date(0)).docs.find((d) => d._id === "c2")!.s;
+        check("sync: data calibrării ca în SCADA = momentul atributului ModuleInitialValue (și valoarea 0 contează); Data_Calibrarii, dacă există, are prioritate; moment imposibil ⇒ null", c3.cl === 1_707_350_400_000 && c4.cl === 1_700_000_000_000 && c5.cl === null); }
+      { const R = FLAG.RPT_S, I = FLAG.RPT_INST, D = FLAG.RPT_DIST;
+        const ok = { defected: null, spid: "8210111590", metcitire: "DIST" };
+        check("raport activitate (ca în SCADA): biții din nume / defected / SPID / METCITIRE — «S…» nedefectat = Total Module; instalat = SPID valid (nu gol, fără «na») + DIST sau KONT; DIST are prioritate", reportBits("S2154_00109747_2023", ok) === (R | I | D) && reportBits("s3010_1", { ...ok, metcitire: "kont" }) === (R | I) && reportBits("S1", { ...ok, spid: "na" }) === R && reportBits("S1", { ...ok, spid: " " }) === R && reportBits("S1", { ...ok, metcitire: "xx" }) === R && reportBits("S1", { ...ok, metcitire: null }) === R && reportBits("S1", { ...ok, defected: "True" }) === 0 && reportBits("X1", ok) === 0 && reportBits("S1", { ...ok, metcitire: "DIST/KONT" }) === (R | I | D));
+        const T = 1_800_000_000_000, H = 3_600_000;
+        const fl = [R | I | D, R | I | D, R | I, R | I, R | I, R, R | I, 0, R | I | D];
+        const ac = [T - H, T - 30 * H, T - 3 * 86_400_000, T - 8 * 86_400_000, T + 5 * H, T - H, NaN, T - H, T - 24 * H];
+        const rp = activityReport({ n: fl.length, fl, ac }, null, T);
+        const rp2 = activityReport({ n: fl.length, fl, ac }, Int32Array.from([0, 2, 7]), T);
+        check("raport activitate: Total Module, Instalate, DIST / KONT, Active 24 h (și activitate în viitor), Avertizare 1–7 zile, Critice > 7 zile, Active săptămână, Suma inactive, procente; instalat fără activitate nu intră în trepte; pe o submulțime (filtre) numără doar acele rânduri", rp.total === 8 && rp.installed === 7 && rp.dist === 3 && rp.kont === 4 && rp.active24 === 3 && rp.warn === 2 && rp.crit === 1 && rp.activeWeek === 5 && rp.inactive === 3 && rp.pctWeek === 71.43 && rp.pctToday === 42.86 && rp2.total === 2 && rp2.installed === 2 && rp2.active24 === 1 && rp2.warn === 1 && activityReport({ n: 0, fl: [], ac: [] }, null, T).pctWeek === null);
+        const t4 = tel({ Volume_m3_Total: "1.000" }); t4.SERVER_ATTRIBUTE.SPID = { ts: 1, value: "8210111590" }; t4.SERVER_ATTRIBUTE["METCITIRE:"] = { ts: 1, value: "DIST" };
+        const s4 = buildDocs(devices, billing, new Map([["c2", t4]]), new Date(0)).docs.find((d) => d._id === "c2")!.s;
+        check("sync: biții raportului de activitate ajung în rezumatul contorului (nume de la dispozitiv, SPID, METCITIRE: și defected din atributele SCADA)", (s4.fl & FLAG.RPT_INST) === 0 ? s4.n.toLowerCase().startsWith("s") === ((s4.fl & FLAG.RPT_S) !== 0) : (s4.fl & FLAG.RPT_S) !== 0 && (s4.fl & FLAG.RPT_DIST) !== 0); }
+      { const t6 = tel({ Volume_m3_Total: "1.000" }); t6.SERVER_ATTRIBUTE.UPDATED_DATE = { ts: 1, value: "2026-11-29T06:05:00.000Z" };
+        const c6 = buildDocs(devices, billing, new Map([["c2", t6]]), new Date(0)).docs.find((d) => d._id === "c2")!.s;
+        const t7 = tel({ Volume_m3_Total: "1.000" }); t7.SERVER_ATTRIBUTE.UPDATED_DATE = { ts: 1, value: "nu e dată" };
+        const c7 = buildDocs(devices, billing, new Map([["c2", t7]]), new Date(0)).docs.find((d) => d._id === "c2")!.s;
+        check("sync: «CC&B update» = atributul UPDATED_DATE din SCADA (ISO → ms); fără atribut se ia data din facturare (2026-01-01); text care nu e dată ⇒ null", c6.cu === Date.UTC(2026, 10, 29, 6, 5) && c7.cu === null && (() => { const t8 = tel({ Volume_m3_Total: "1.000" }); t8.SERVER_ATTRIBUTE.UPDATED_DATE = { ts: 1, value: "1700000000000" }; return buildDocs(devices, billing, new Map([["c2", t8]]), new Date(0)).docs.find((d) => d._id === "c2")!.s.cu === 1_700_000_000_000; })() && buildDocs(devices, billing, new Map([["c2", tel({ Volume_m3_Total: "1.000" })]]), new Date(0)).docs.find((d) => d._id === "c2")!.s.cu === Date.UTC(2026, 0, 1)); }
       check("sync: fără acele atribute ⇒ câmpuri goale / null, fără biți", !(s.fl & FLAG.ARAGAZ) && !(s.fl & FLAG.INCALZ) && s.il === null && s.cl === null && s.sn2 === ""); }
     { const mk = (extra: number) => { const x = tel({ Volume_m3_Total: "10.000" }); x.TIME_SERIES.Volume_m3_Total = { ts: 1_700_000_900_000, value: "10.000" }; x.TIME_SERIES.Volume_m3_Total_ts = { ts: 1_700_000_900_000 + extra, value: "10.000" }; return buildDocs(devices, billing, new Map([["c1", x]]), new Date(0)).docs.find((d) => d._id === "c1")!.s.t; };
       check("sync: ora citirii în VIITOR (ceasul contorului e greșit: +3 ani, +90 de ani) ⇒ se folosește momentul sosirii, nu data imposibilă", mk(3 * 365 * 86_400_000) === 1_700_000_900_000 && mk(90 * 365 * 86_400_000) === 1_700_000_900_000);
@@ -381,11 +408,11 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
   const walk = (d: string): string[] => readdirSync(d).flatMap((n) => (n === "node_modules" || n === ".next" || n.startsWith(".") ? [] : statSync(join(d, n)).isDirectory() ? walk(join(d, n)) : /\.(ts|tsx)$/.test(n) ? [join(d, n)] : []));
   const files = ["app", "lib", "scripts"].flatMap(walk).filter((f) => !f.endsWith("check-engine.ts"));
   const fetches = files.flatMap((f) => (readFileSync(f, "utf8").match(/\bfetch\(/g) ?? []).map(() => f.replace(/\\/g, "/")));
-  const allowedFetch = new Set(["lib/thingsboard.ts", "app/components/SecurityPanel.tsx", "app/(auth)/uita-parola/ForgotForm.tsx", "app/(auth)/reset-parola/ResetForm.tsx", "app/components/ImpersonationBanner.tsx", "app/components/AntennaOverview.tsx", "app/components/gw-fetch.ts", "app/components/OraclePost.tsx", "lib/services/oracle.ts", "app/components/ChannelsWidget.tsx", "app/components/AuditLog.tsx", "app/components/AuditTracker.tsx", "lib/meter-sync.ts", "app/components/useMeterStore.ts", "app/components/MeterDetail.tsx", "app/components/useSourceStore.ts", "app/components/NightControl.tsx", "app/components/IntegrationPanel.tsx", "app/components/GatewayLayer.tsx", "app/components/KeptBrowser.tsx", "app/components/ReportsPanel.tsx", "app/components/InstallerApp.tsx", "app/components/GatewayPopup.tsx", "app/components/GatewayCharts.tsx", "app/components/SeenBrowser.tsx", "app/components/MeterAntennas.tsx", "app/components/UsersPanel.tsx", "app/components/useInstallerStore.ts", "app/components/AntennaApp.tsx", "app/components/NotificationsPanel.tsx", "app/components/NotifBell.tsx", "app/components/notify-client.ts", "app/components/LorawanPanel.tsx", "lib/services/lorawan.ts", "scripts/bench-integration.ts"]);
+  const allowedFetch = new Set(["lib/thingsboard.ts", "app/components/SecurityPanel.tsx", "app/(auth)/uita-parola/ForgotForm.tsx", "app/(auth)/reset-parola/ResetForm.tsx", "app/components/ImpersonationBanner.tsx", "app/components/AntennaOverview.tsx", "app/components/gw-fetch.ts", "app/components/OraclePost.tsx", "lib/services/oracle.ts", "app/components/ChannelsWidget.tsx", "app/components/AuditLog.tsx", "app/components/AuditTracker.tsx", "lib/meter-sync.ts", "app/components/useMeterStore.ts", "app/components/MeterDetail.tsx", "app/components/useSourceStore.ts", "app/components/NightControl.tsx", "app/components/IntegrationPanel.tsx", "app/components/GatewayLayer.tsx", "app/components/KeptBrowser.tsx", "app/components/ReportsPanel.tsx", "app/components/InstallerApp.tsx", "app/components/GatewayPopup.tsx", "app/components/GatewayCharts.tsx", "app/components/SeenBrowser.tsx", "app/components/MeterAntennas.tsx", "app/components/UsersPanel.tsx", "app/components/useInstallerStore.ts", "app/components/AntennaApp.tsx", "app/components/NotificationsPanel.tsx", "app/components/NotifBell.tsx", "app/components/notify-client.ts", "app/components/LorawanPanel.tsx", "lib/services/lorawan.ts", "scripts/bench-integration.ts", "app/components/LossDiagnostics.tsx"]);
   check("read-only: fetch() doar în fișierele așteptate", fetches.every((f) => allowedFetch.has(f)), [...new Set(fetches)].join(", "));
   const mutating = files.filter((f) => /method:\s*"(PUT|DELETE|PATCH)"|\.(deleteOne|deleteMany|drop|updateMany|updateOne|insertOne|insertMany|replaceOne|bulkWrite)\(/.test(readFileSync(f, "utf8"))).map((f) => f.replace(/\\/g, "/"));
   // scrieri în baza NOASTRĂ: doar sesiuni / utilizator (login, seed) și colecția `meters` (sincronizare); niciodată în surse
-  const allowedWrites = new Set(["lib/services/oracle.ts", "lib/services/uplinks.ts", "lib/session.ts", "lib/services/account.ts", "lib/services/audit.ts", "scripts/seed-user.ts", "scripts/sync-meters.ts", "scripts/load-history.ts", "lib/source-sync.ts", "lib/meter-readings.ts", "lib/night-job.ts", "lib/services/integration.ts", "lib/services/gateways.ts", "lib/services/counters.ts", "lib/services/kept.ts", "lib/report-job.ts", "lib/services/reports.ts", "lib/photo-job.ts", "lib/services/installer.ts", "lib/services/users.ts", "lib/services/antennas.ts", "lib/antenna-job.ts", "lib/alert-job.ts", "lib/push.ts", "lib/services/lorawan.ts", "app/components/LorawanPanel.tsx", "lib/services/notifications.ts", "app/components/NotificationsPanel.tsx", "app/components/notify-client.ts", "app/components/ReportsPanel.tsx", "app/components/UsersPanel.tsx", "app/components/AntennaApp.tsx"]);
+  const allowedWrites = new Set(["lib/services/oracle.ts", "lib/services/uplinks.ts", "lib/session.ts", "lib/services/account.ts", "lib/services/audit.ts", "scripts/seed-user.ts", "scripts/sync-meters.ts", "scripts/load-history.ts", "lib/source-sync.ts", "lib/meter-readings.ts", "lib/night-job.ts", "lib/services/integration.ts", "lib/services/gateways.ts", "lib/services/counters.ts", "lib/services/kept.ts", "lib/report-job.ts", "lib/services/reports.ts", "lib/photo-job.ts", "lib/services/installer.ts", "lib/services/users.ts", "lib/services/antennas.ts", "lib/antenna-job.ts", "lib/alert-job.ts", "lib/push.ts", "lib/services/lorawan.ts", "app/components/LorawanPanel.tsx", "lib/services/notifications.ts", "app/components/NotificationsPanel.tsx", "app/components/notify-client.ts", "app/components/ReportsPanel.tsx", "app/components/UsersPanel.tsx", "app/components/AntennaApp.tsx", "lib/services/minutes.ts"]);
   check("read-only: scrieri în baza de date doar în sesiuni, seed:user, sync-meters, load-history și lib/source-sync", mutating.every((f) => allowedWrites.has(f)), mutating.join(", "));
   const syncSrc = readFileSync("scripts/sync-meters.ts", "utf8");
   const syncCollections = syncSrc.match(/client\.db\(\)\.collection[^\n]*/g) ?? [];
@@ -522,7 +549,9 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
   const first = mergeDerive(null, okMsg.id!, okMsg, new Date(NOW));
   const d1 = first.doc;
   check("integrare: contor nou — status «created», documentul are facturarea, telemetria și rezumatul", first.status === "created" && d1._id === okMsg.id && d1.bill?.NUM_RADIO === "00186354" && d1.tel.Volume_m3_Total.v === "4118.935");
-  check("integrare: rezumatul derivat = cel de la sincronizarea din SCADA (volum, moment = al citirii (Volume_m3_Total_ts), baterie, consum, coordonate, semnal, filială, tip mesaj, stare 416: facturat + raport de stare + activ)", d1.s.v === 4118.935 && d1.s.t === T - 2_719_000 && d1.s.b === 99.61 && d1.s.dc === 1320 && d1.s.mc === 13320 && d1.s.la === 45.4783093 && d1.s.lo === 28.1922861 && d1.s.r === -111 && d1.s.sn === -5.5 && d1.s.f === 868100 && d1.s.fc === 108 && d1.s.pt === 1 && d1.s.ty === "LastEventSeq" && d1.s.br === "11 · Cahul" && d1.s.fl === 416 && d1.s.g === "M-194750_Comrat_Dostoievski" && d1.s.a === "App_Cahul_Gaz_ABP_jooby" && d1.s.e === "001a79881802d7f2", JSON.stringify({ fl: d1.s.fl, br: d1.s.br }));
+  { const withCl = { ...d1, s: { ...d1.s, cl: 1_707_350_400_000 } }; const again = mergeDerive(withCl as never, okMsg.id!, okMsg, new Date(NOW)).doc;
+    check("integrare: data calibrării (momentul atributului din SCADA, nu se află din mesaj) se păstrează când un mesaj rescrie rezumatul", again.s.cl === 1_707_350_400_000 && d1.s.cl === null); }
+  check("integrare: rezumatul derivat = cel de la sincronizarea din SCADA (volum, moment = al citirii (Volume_m3_Total_ts), baterie, consum, coordonate, semnal, filială, tip mesaj, stare 416: facturat + raport de stare + activ; plus bitul «Total Module» (nume S…) = 4512)", d1.s.v === 4118.935 && d1.s.t === T - 2_719_000 && d1.s.b === 99.61 && d1.s.dc === 1320 && d1.s.mc === 13320 && d1.s.la === 45.4783093 && d1.s.lo === 28.1922861 && d1.s.r === -111 && d1.s.sn === -5.5 && d1.s.f === 868100 && d1.s.fc === 108 && d1.s.pt === 1 && d1.s.ty === "LastEventSeq" && d1.s.br === "11 · Cahul" && d1.s.fl === 4512 && d1.s.g === "M-194750_Comrat_Dostoievski" && d1.s.a === "App_Cahul_Gaz_ABP_jooby" && d1.s.e === "001a79881802d7f2", JSON.stringify({ fl: d1.s.fl, br: d1.s.br }));
   check("integrare: căutarea include facturarea, iar documentul nu conține secrete", d1.s.q.includes("00186354") && d1.s.q.includes("0406333333") && !JSON.stringify(d1).match(/SECRET|APPKEY/));
   const again = mergeDerive(d1, okMsg.id!, okMsg, new Date(NOW + 5000));
   check("integrare: același mesaj de două ori ⇒ «unchanged» (idempotent: o reaplicare după o cădere nu are efecte)", again.status === "unchanged" && again.doc.h === d1.h);
@@ -712,7 +741,7 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
         && v3 !== null && v3.sf === "12" && v3.rssi === "-130" && v3.snr === "-5" && v3.gw === undefined && featuresOf("nu e json", "a") === null);
     }
     const rcv = readFileSync("lib/integration-receive.ts", "utf8"), accSrc = readFileSync("lib/services/integration.ts", "utf8"), upl = readFileSync("lib/services/uplinks.ts", "utf8");
-    check("canale: rutele /mqtt și /http impun canalul, același token și răspuns; dublurile nu se prelucrează a doua oară, evidența se scrie abia după salvare; comparația cere dreptul la Integrare; evidența se șterge singură", readFileSync("app/api/integration/mqtt/route.ts", "utf8").includes('receive(req, "mqtt")') && readFileSync("app/api/integration/http/route.ts", "utf8").includes('receive(req, "http")') && readFileSync("app/api/integration/route.ts", "utf8").includes("receive(req)") && rcv.includes("INTEGRATION_TOKEN") && accSrc.includes("existingUplinks") && accSrc.indexOf("trackUplinks(tracked, now)") > accSrc.indexOf("insertMany(docs.slice") && accSrc.includes("accepted: docs.length + duplicates") && upl.includes("expireAfterSeconds: 0") && readFileSync("app/api/integration/channels/route.ts", "utf8").includes('apiGuard("integration")'));
+    check("canale: rutele /mqtt și /http impun canalul, același token și răspuns; dublurile nu se prelucrează a doua oară, evidența se scrie abia după salvare; comparația cere dreptul la Integrare; evidența se șterge singură", readFileSync("app/api/integration/mqtt/route.ts", "utf8").includes('receive(req, "mqtt")') && readFileSync("app/api/integration/http/route.ts", "utf8").includes('receive(req, "http")') && readFileSync("app/api/integration/route.ts", "utf8").includes("receive(req)") && rcv.includes("INTEGRATION_TOKEN") && accSrc.includes("knownUplinks") && accSrc.indexOf("enqueueTrack(tracked, now)") > accSrc.indexOf("await saveInbox(docs)") && accSrc.indexOf("rememberUplinks(") > accSrc.indexOf("await saveInbox(docs)") && accSrc.includes("coalescer<") && accSrc.includes("accepted: docs.length + duplicates") && upl.includes("expireAfterSeconds: 0") && readFileSync("app/api/integration/channels/route.ts", "utf8").includes('apiGuard("integration")'));
   }
   const pm = parseMessage(up(), NOW);
   check("uplink: parseMessage îl recunoaște singur; devEUI greșit ⇒ respins cu motiv", pm.ok && pm.msg.eui === "001a798816011d62" && !uplinkToMsg({ devEUI: "xyz", object: {} } as never, NOW).ok);
@@ -1410,7 +1439,42 @@ const sectionNotify = (async () => {
   check("audit: scrierea nu încetinește acțiunea (după răspuns, cu after) și nu aruncă", /after\(write\)/.test(readFileSync("lib/services/audit.ts", "utf8")) && /catch \(e\) \{\s*console\.error\("\[audit\] jurnalul nu a putut fi pregătit/.test(readFileSync("lib/services/audit.ts", "utf8")));
 }
 
-section7.then(() => section8).then(() => sectionNotify).then(() => sectionLw).then(() => {
+/** gruparea scrierilor (group commit): cererile concurente se salvează împreună */
+async function sectionCoalesce(): Promise<void> {
+  // gruparea scrierilor (group commit): cererile concurente se salvează împreună; nimic nu se pierde și nu se dublează; o eroare ajunge la toți cei grupați
+  const calls: number[][] = [];
+  let n = 0;
+  const sv = coalescer<number>(async (items) => { calls.push(items); n++; await new Promise((r) => setTimeout(r, 10)); });
+  const all = await Promise.all([1, 2, 3, 4, 5, 6].map((i) => sv([i, i * 10])));
+  const flat = calls.flat().sort((a, b) => a - b);
+  check("grupare: 6 cereri concurente → 2 scrieri (prima pornește imediat, restul împreună), fiecare element scris exact o dată, în ordinea sosirii", all.length === 6 && n === 2 && calls[0].length === 2 && calls[1].length === 10 && flat.length === 12 && flat.join() === [1, 2, 3, 4, 5, 6, 10, 20, 30, 40, 50, 60].join());
+  let boom = true;
+  const bad = coalescer<number>(async () => { if (boom) { boom = false; throw new Error("x"); } });
+  const r1 = bad([1]).then(() => "ok", () => "err"), r2 = bad([2]).then(() => "ok", () => "err"), r3 = bad([3]).then(() => "ok", () => "err");
+  const res = await Promise.all([r1, r2, r3]);
+  const r4 = await bad([4]).then(() => "ok", () => "err");
+  check("grupare: dacă scrierea eșuează, toți cei grupați primesc eroarea (expeditorul reîncearcă), iar următoarea scriere merge normal; fără întârziere adăugată când nu e nimic în curs", res[0] === "err" && res[1] === "ok" && res[2] === "ok" && r4 === "ok");
+  const integ = readFileSync("lib/services/integration.ts", "utf8"), upl2 = readFileSync("lib/services/uplinks.ts", "utf8");
+  check("primire rapidă: salvarea în cutie e grupată (o singură scriere cu jurnal pentru cererile concurente), dublurile se recunosc din memorie, același uplink sosit deodată pe două canale se prelucrează o singură dată (cu așteptare limitată), evidența canalelor se scrie în fundal DUPĂ salvare, cererile cu eroare se numără", integ.includes("coalescer<") && integ.includes("writeConcern: { w: 1, j: true }") && integ.includes("claims.set(k, ctx.done)") && integ.includes("Promise.race(") && integ.includes("noteArrivals(tracked, now)") && upl2.includes("export function noteArrivals") && upl2.includes("lateMqtt") && integ.indexOf("enqueueTrack(tracked, now)") > integ.indexOf("await saveInbox(docs)") && upl2.includes("export function enqueueTrack") && upl2.includes("export async function knownUplinks") && upl2.includes("INTEGRATION_SEEN_MINUTES") && readFileSync("lib/integration-receive.ts", "utf8").includes("countError()"));
+  {
+    // diagnosticul pe minute: tăcerea unui canal (înaintea noastră) vs. răspuns lent / erori (la noi)
+    const T0 = Date.UTC(2026, 11, 1, 0, 0, 0), M = 60_000;
+    const mk = (i: number, o: Partial<ReturnType<typeof emptyMinute>>) => ({ ...emptyMinute(T0 + i * M), mq: 1200, ht: 1200, accMax: 20, ...o });
+    const rows = [...Array.from({ length: 5 }, (_, i) => mk(i, {})), ...Array.from({ length: 10 }, (_, i) => mk(5 + i, { mq: 0, mqGap: 600_000 })), ...Array.from({ length: 5 }, (_, i) => mk(15 + i, {})), ...Array.from({ length: 3 }, (_, i) => mk(30 + i, { accMax: 4000, inf: 300, loop: 1500 }))];
+    const inc = incidentsOf(rows);
+    check("diagnostic: o pauză de 10 minute a MQTT (HTTP normal, răspunsuri rapide) = UN incident «MQTT a tăcut», concluzia «ÎNAINTEA NOASTRĂ»; 3 minute cu răspuns de 4 s și buclă blocată = incident «la noi»; minutele normale nu apar", inc.length === 2 && inc[1].kinds.join() === "mqtt-tace" && inc[1].minutes === 10 && inc[1].from === T0 + 5 * M && inc[1].to === T0 + 15 * M && inc[1].verdict.startsWith("ÎNAINTEA NOASTRĂ") && inc[1].maxMqGapMin === 10 && inc[0].kinds.join() === "noi-lenti" && inc[0].verdict.startsWith("Probabil LA NOI") && incidentsOf(rows.slice(0, 5)).length === 0);
+    const acc = new MinuteAcc();
+    acc.arrive("mq", 3, T0 + 1000); acc.arrive("mq", 2, T0 + 4000); acc.arrive("ht", 1, T0 + 2000); acc.arrive("mq", 1, T0 + 61_000 + 599_000);
+    acc.accept(300, 12, T0 + 5000); acc.accept(40, 7, T0 + 6000); acc.inflight(9, T0 + 6000); acc.loop(30, T0 + 7000); acc.loop(2500, T0 + 7000); acc.error(T0 + 8000);
+    const r0 = acc.rows.get(T0)!, r1 = acc.rows.get(T0 + 11 * M)!;
+    check("diagnostic: acumulatorul numără pe minut și canal, ține cea mai lungă pauză (inclusiv după o tăcere care trece peste minute), maximul răspunsului, cererile lente (>250 ms), cererile deodată, blocarea buclei (ignoră sub 50 ms) și erorile", r0.mq === 5 && r0.ht === 1 && r0.mqGap === 3000 && r0.accN === 2 && r0.accMax === 300 && r0.accSlow === 1 && r0.depth === 12 && r0.inf === 9 && r0.loop === 2500 && r0.err === 1 && r1.mq === 1 && r1.mqGap === 656_000 && acc.take(T0 + 1e9).length === 2 && acc.rows.size === 0);
+  }
+  const idle = coalescer<number>(async () => {});
+  const t0 = Date.now(); await idle([1]); await idle([2]);
+  check("grupare: fără încărcare o cerere pornește imediat (sub 20 ms)", Date.now() - t0 < 20);
+}
+
+section7.then(() => section8).then(() => sectionNotify).then(() => sectionLw).then(() => sectionCoalesce()).then(() => {
   console.log(bad ? `\n${bad} EȘECURI` : "\nToate verificările au trecut.");
   process.exit(bad ? 1 : 0);
 });

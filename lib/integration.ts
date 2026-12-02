@@ -227,6 +227,8 @@ export function mergeDerive(existing: MeterDocIng | null, id: string, msg: Integ
     built.s.fl |= FLAG.DUP;
     if (existing.tb.dupWith) built.tb.dupWith = existing.tb.dupWith;
   }
+  // data calibrării = momentul atributului ModuleInitialValue din SCADA; din mesaj nu se știe (atributele vin fără moment), deci se păstrează cea de la sincronizare
+  if ((built.s.cl ?? null) === null && existing?.s.cl) built.s.cl = existing.s.cl;
   // atributele pe care mesajul nu le conține rămân (buildDocs păstrează doar cheile cunoscute)
   const body = { s: built.s, tb: built.tb, bill: built.bill, attrs: { ...(existing?.attrs ?? {}), ...built.attrs }, tel: built.tel };
   const doc: MeterDocIng = { _id: id, updatedAt: now, h: hashBody(body), ...body };

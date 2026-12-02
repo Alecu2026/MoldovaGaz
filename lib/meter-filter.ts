@@ -43,7 +43,7 @@ export type Filters = {
   /** Aragaz / Cazan / Încălzire: "" | 1 (da) | 0 (nu sau necunoscut) */
   xar: string; xcz: string; xin: string;
   /** litri la instalare, latitudine, longitudine: interval numeric; data calibrării: interval de date "YYYY-MM-DD" */
-  ilMin: string; ilMax: string; laMin: string; laMax: string; loMin: string; loMax: string; calFrom: string; calTo: string;
+  ilMin: string; ilMax: string; laMin: string; laMax: string; loMin: string; loMax: string; calFrom: string; calTo: string; ccbFrom: string; ccbTo: string;
   band: string;
   /** atributul `active` din SCADA: "" | 1 (activ) | 0 (inactiv) */
   actv: string;
@@ -70,7 +70,7 @@ export type Filters = {
 };
 
 export const NO_FILTERS: Filters = {
-  q: "", name: "", app: "", gw: "", type: "", dev: "", flag: "", branch: "", city: "", profile: "", fr: "", port: "", model: "", year: "", billed: "", geo: "", defect: "", xsp: "", xcp: "", xsn: "", xsr: "", xhs: "", xap: "", xar: "", xcz: "", xin: "", ilMin: "", ilMax: "", laMin: "", laMax: "", loMin: "", loMax: "", calFrom: "", calTo: "", band: "", actv: "", acFrom: "", acTo: "", iaFrom: "", iaTo: "", iaHas: "",
+  q: "", name: "", app: "", gw: "", type: "", dev: "", flag: "", branch: "", city: "", profile: "", fr: "", port: "", model: "", year: "", billed: "", geo: "", defect: "", xsp: "", xcp: "", xsn: "", xsr: "", xhs: "", xap: "", xar: "", xcz: "", xin: "", ilMin: "", ilMax: "", laMin: "", laMax: "", loMin: "", loMax: "", calFrom: "", calTo: "", ccbFrom: "", ccbTo: "", band: "", actv: "", acFrom: "", acTo: "", iaFrom: "", iaTo: "", iaHas: "",
   rssiMin: "", rssiMax: "", snrMin: "", snrMax: "", valMin: "", valMax: "", batMin: "", batMax: "", dcMin: "", dcMax: "", fcMin: "", fcMax: "", mgMin: "", mgMax: "",
   range: "", from: "", to: "",
 };
@@ -116,7 +116,7 @@ export function activeFilters(f: Filters): number {
   if (f.q.trim()) n++;
   if (f.name.trim()) n++;
   for (const k of LIST_KEYS) if (f[k]) n++;
-  for (const [a, b] of [["rssiMin", "rssiMax"], ["snrMin", "snrMax"], ["valMin", "valMax"], ["batMin", "batMax"], ["dcMin", "dcMax"], ["fcMin", "fcMax"], ["mgMin", "mgMax"], ["acFrom", "acTo"], ["iaFrom", "iaTo"], ["ilMin", "ilMax"], ["laMin", "laMax"], ["loMin", "loMax"], ["calFrom", "calTo"]] as const) if (f[a] || f[b]) n++;
+  for (const [a, b] of [["rssiMin", "rssiMax"], ["snrMin", "snrMax"], ["valMin", "valMax"], ["batMin", "batMax"], ["dcMin", "dcMax"], ["fcMin", "fcMax"], ["mgMin", "mgMax"], ["acFrom", "acTo"], ["iaFrom", "iaTo"], ["ilMin", "ilMax"], ["laMin", "laMax"], ["loMin", "loMax"], ["calFrom", "calTo"], ["ccbFrom", "ccbTo"]] as const) if (f[a] || f[b]) n++;
   if (f.from || f.to || f.range) n++;
   return n;
 }
@@ -206,6 +206,9 @@ export function runFilter(st: MeterStore, f: Filters, sort: Sort, now: number = 
   const calFrom = f.calFrom && dtMs(f.calFrom, NaN) === dtMs(f.calFrom, NaN) ? dtMs(f.calFrom, -Infinity) : -Infinity;
   const calTo = f.calTo && dtMs(f.calTo, NaN) === dtMs(f.calTo, NaN) ? dtMs(f.calTo, Infinity) + 86_399_999 : Infinity;
   const calOn = calFrom > -Infinity || calTo < Infinity;
+  const ccbFrom = f.ccbFrom && dtMs(f.ccbFrom, NaN) === dtMs(f.ccbFrom, NaN) ? dtMs(f.ccbFrom, -Infinity) : -Infinity;
+  const ccbTo = f.ccbTo && dtMs(f.ccbTo, NaN) === dtMs(f.ccbTo, NaN) ? dtMs(f.ccbTo, Infinity) + 86_399_999 : Infinity;
+  const ccbOn = ccbFrom > -Infinity || ccbTo < Infinity;
   let bandWant = 0;
   for (const k of toList(f.band)) bandWant |= ACT_TOKENS[k] ?? 0;
   const actvNeed = f.actv === "1" ? FLAG.ACTIVE : f.actv === "0" ? FLAG.INACTIVE : 0;
@@ -290,6 +293,7 @@ export function runFilter(st: MeterStore, f: Filters, sort: Sort, now: number = 
     if (laOn && !(st.la[i] >= laMin && st.la[i] <= laMax)) continue;
     if (loOn && !(st.lo[i] >= loMin && st.lo[i] <= loMax)) continue;
     if (calOn && !(st.cal[i] >= calFrom && st.cal[i] <= calTo)) continue;
+    if (ccbOn && !(st.ccb[i] >= ccbFrom && st.ccb[i] <= ccbTo)) continue;
     if (bandWant !== 0 && (bandWant & (1 << activityOf(t, now))) === 0) continue;
     if (actvNeed !== 0 && (flags & actvNeed) === 0) continue;
     if (acOn && !(st.ac[i] >= acFrom && st.ac[i] <= acTo)) continue;
@@ -383,6 +387,7 @@ export function filtersFromParams(get: (k: string) => string | undefined): Filte
     xar: s("xar", 1) === "1" ? "1" : s("xar", 1) === "0" ? "0" : "", xcz: s("xcz", 1) === "1" ? "1" : s("xcz", 1) === "0" ? "0" : "", xin: s("xin", 1) === "1" ? "1" : s("xin", 1) === "0" ? "0" : "",
     ilMin: numeric("ilMin"), ilMax: numeric("ilMax"), laMin: numeric("laMin"), laMax: numeric("laMax"), loMin: numeric("loMin"), loMax: numeric("loMax"),
     calFrom: /^\d{4}-\d{2}-\d{2}$/.test(s("calFrom", 10)) ? s("calFrom", 10) : "", calTo: /^\d{4}-\d{2}-\d{2}$/.test(s("calTo", 10)) ? s("calTo", 10) : "",
+    ccbFrom: /^\d{4}-\d{2}-\d{2}$/.test(s("ccbFrom", 10)) ? s("ccbFrom", 10) : "", ccbTo: /^\d{4}-\d{2}-\d{2}$/.test(s("ccbTo", 10)) ? s("ccbTo", 10) : "",
     band: fromList(toList(s("band", 40)).filter((x) => x in ACT_TOKENS)),
     actv: s("actv", 1) === "1" ? "1" : s("actv", 1) === "0" ? "0" : "",
     branch: s("branch", 400), city: s("city", 800), profile: s("profile", 600),
@@ -444,6 +449,7 @@ export function describeFilters(f: Filters, nameOf: (id: string) => string = (x)
   if (f.ilMin || f.ilMax) add("il", `Litri la instalare: ${range(f.ilMin, f.ilMax, " L")}`, { ilMin: "", ilMax: "" });
   if (f.laMin || f.laMax) add("la", `Latitudine: ${range(f.laMin, f.laMax, "°")}`, { laMin: "", laMax: "" });
   if (f.loMin || f.loMax) add("lo", `Longitudine: ${range(f.loMin, f.loMax, "°")}`, { loMin: "", loMax: "" });
+  if (f.ccbFrom || f.ccbTo) add("ccb", `CC&B update: ${f.ccbFrom || "…"} → ${f.ccbTo || "…"}`, { ccbFrom: "", ccbTo: "" });
   if (f.calFrom || f.calTo) add("cal", `Data calibrării: ${f.calFrom || "…"} → ${f.calTo || "…"}`, { calFrom: "", calTo: "" });
   if (f.band) add("band", `Activitate: ${toList(f.band).map((k) => ({ act: "< 24 h", warn: "1–7 zile", crit: "> 7 zile", noact: "fără citire" } as Record<string, string>)[k] ?? k).join(" sau ")}`, { band: "" });
   if (f.actv) add("actv", f.actv === "1" ? "Activ în SCADA" : "Inactiv în SCADA", { actv: "" });

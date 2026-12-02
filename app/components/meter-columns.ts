@@ -7,7 +7,7 @@ import type { SortKey } from "@/lib/meter-filter";
  */
 export type ColKey =
   | "ts" | "ac" | "at" | "dev" | "br" | "ct" | "gw" | "rssi" | "bat" | "val" | "dc" | "ty" | "st"
-  | "mg" | "xsp" | "xcp" | "xsn" | "il" | "xar" | "xcz" | "xin" | "xsr" | "xhs" | "xap" | "cal" | "la" | "lo";
+  | "mg" | "xsp" | "xcp" | "xsn" | "il" | "xar" | "xcz" | "xin" | "xsr" | "xhs" | "xap" | "cal" | "ccb" | "la" | "lo";
 
 export type ColDef = { col: ColKey; label: string; key: SortKey | null; w: string; min: number; cls?: string; group: "base" | "ids" | "install" | "address" | "coords"; def: boolean };
 
@@ -26,6 +26,7 @@ export const ALL_COLUMNS: ColDef[] = [
   { col: "xcz", label: "Cazan", key: null, w: "84px", min: 84, group: "install", def: false },
   { col: "xin", label: "Încălzire", key: null, w: "92px", min: 92, group: "install", def: false },
   { col: "cal", label: "Data calibrării", key: null, w: "230px", min: 230, group: "install", def: false },
+  { col: "ccb", label: "CC&B update", key: null, w: "230px", min: 230, group: "install", def: false },
   { col: "br", label: "Filială", key: "br", w: "150px", min: 150, group: "base", def: true },
   { col: "ct", label: "Oraș", key: null, w: "130px", min: 130, group: "base", def: true },
   { col: "xsr", label: "Adresă", key: null, w: "190px", min: 190, group: "address", def: false },

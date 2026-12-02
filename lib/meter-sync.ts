@@ -1,3 +1,4 @@
+import { reportBits } from "./meter-activity-report";
 import { createHash } from "node:crypto";
 import { branchLabel, FLAG, METER_NAME, validCoords, type MeterSummary } from "./meter-shared";
 import { CUSTOMER_FIL, GAS_CUSTOMERS } from "./meter-scope";
@@ -24,7 +25,7 @@ export const TS_KEYS = [
 export const SERVER_KEYS = [
   "FIL", "OTDELEN", "KOD_AB", "active", "lastActivityTime", "inactivityAlarmTime", "locationModule", "latitude", "longitude", "Aragaz", "Cazan",
   "Instalation_Litres", "ModuleInitialValue", "ContorNr", "ContPersonal", "OrderNr", "activation", "lorawan_registered", "emc_activation_count",
-  "dev_SN", "devEUI", "METCITIRE:", "CONTROLOR", "UPDATED_DATE", "Incalzire", "Data_Calibrarii", "inactivityTimeout",
+  "dev_SN", "devEUI", "METCITIRE:", "CONTROLOR", "UPDATED_DATE", "Incalzire", "Data_Calibrarii", "inactivityTimeout", "SPID", "defected",
 ];
 export const CLIENT_KEYS = ["fCnt", "model", "version", "remCapacity", "applicationName", "Volume_m3", "couterPulse", "integrationName"];
 
@@ -283,7 +284,25 @@ export function buildDocs(devices: Dev[], billing: Bill[], latest: Map<string, T
     if (av(l, "SERVER_ATTRIBUTE", "Cazan") === "true") fl |= FLAG.CAZAN;
     if (av(l, "SERVER_ATTRIBUTE", "Incalzire") === "true") fl |= FLAG.INCALZ;
     const attrTime = (k: string): number | null => { const n = num(av(l, "SERVER_ATTRIBUTE", k)); return n !== null && n >= 1e11 && n <= 4e12 ? Math.round(n) : null; };
+    /**
+     * Data calibrării, ca în SCADA: în dashboard-urile din SCADA coloana «Data calibrării» NU e un atribut cu dată, ci MOMENTUL în care a fost scris atributul `ModuleInitialValue` (cheia `ModuleInitialValue`
+     * cu funcția `moment(time)`, unde `time` = momentul atributului). Atributul `Data_Calibrarii` nu există pe contoare, de aceea coloana era goală. Dacă există totuși `Data_Calibrarii`, are prioritate.
+     */
+    const calibrated = (): number | null => {
+      const own = attrTime("Data_Calibrarii");
+      if (own !== null) return own;
+      const e = l.SERVER_ATTRIBUTE?.ModuleInitialValue;
+      return e && e.value !== "" && e.value !== undefined && e.value !== null && e.ts >= 1e11 && e.ts <= 4e12 ? Math.round(e.ts) : null;
+    };
+    /** «CC&B update»: atributul UPDATED_DATE din SCADA (ISO, ex. 2026-11-29T06:05:00.000Z), altfel data din rândul de facturare; ms, null dacă nu se poate citi */
+    const ccbUpdated = (): number | null => {
+      const raw = av(l, "SERVER_ATTRIBUTE", "UPDATED_DATE") ?? (clean(bill?.UPDATED_DATE) || null);
+      if (raw === null) return null;
+      const t = /^\d{11,13}$/.test(raw) ? Number(raw) : Date.parse(raw);
+      return Number.isFinite(t) && t >= 946_684_800_000 && t <= 4e12 ? Math.round(t) : null;
+    };
     if (bill) fl |= FLAG.BILLED;
+    fl |= reportBits(d.name, { defected: av(l, "SERVER_ATTRIBUTE", "defected"), spid: av(l, "SERVER_ATTRIBUTE", "SPID"), metcitire: av(l, "SERVER_ATTRIBUTE", "METCITIRE:") });
     const group = dupGroup.get(id);
     if (group) fl |= FLAG.DUP;
 
@@ -321,7 +340,7 @@ export function buildDocs(devices: Dev[], billing: Bill[], latest: Map<string, T
       mc: num(tsv(l, "monthlyConsumption")?.v),
       sp: clean(bill?.SP_ID), cp: clean(av(l, "SERVER_ATTRIBUTE", "ContPersonal")), sn2: clean(av(l, "SERVER_ATTRIBUTE", "ContorNr")) || clean(bill?.CONTOR_SN),
       sr: clean(bill?.STREET), hs: clean(bill?.HOUSE), apt: clean(bill?.APARTMENT),
-      il: num(av(l, "SERVER_ATTRIBUTE", "Instalation_Litres")), cl: attrTime("Data_Calibrarii"),
+      il: num(av(l, "SERVER_ATTRIBUTE", "Instalation_Litres")), cl: calibrated(), cu: ccbUpdated(),
       ac: attrTime("lastActivityTime"),
       ia: attrTime("inactivityAlarmTime"),
       la: geo ? geo[0] : null,

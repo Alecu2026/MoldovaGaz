@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { MAX_BODY_BYTES } from "@/lib/integration";
-import { BusyError, accept, startIntegrationWorker } from "@/lib/services/integration";
+import { BusyError, accept, countError, startIntegrationWorker } from "@/lib/services/integration";
 import { channelOf, type Channel } from "@/lib/services/uplinks";
 
 /**
@@ -86,6 +86,7 @@ export async function receive(req: Request, forced: Channel | null = null): Prom
     const ch = forced ?? channelOf(req.headers.get("x-integration-channel")?.trim().toLowerCase()) ?? channelOf(new URL(req.url).searchParams.get("channel")?.trim().toLowerCase());
     return json(await accept(items, ch));
   } catch (e) {
+    countError();
     if (e instanceof BusyError) return json({ error: "Server ocupat: reîncearcă.", retryAfter: e.retryAfter }, 503, { "Retry-After": String(e.retryAfter) });
     console.error("[integration] salvarea a eșuat:", (e as Error).message);
     return json({ error: "Nu am putut salva datele: reîncearcă." }, 503, { "Retry-After": "2" });

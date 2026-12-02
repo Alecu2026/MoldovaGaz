@@ -8,7 +8,9 @@
  */
 
 /** Biți din `fl` (stare a rândului, 16 biți). DUP = seria (numărul radio) apare la mai multe dispozitive din ThingsBoard. ACTIVE = atributul `active` = true în SCADA (INACTIVE = false; fără niciunul = necunoscut). Bitul 16 a fost „offline raportat de contor”, scos: nu se mai folosește. */
-export const FLAG = { DUP: 1, BATT: 2, BTN: 4, MAG: 8, STATUS: 32, INACTIVE: 64, BILLED: 128, ACTIVE: 256, ARAGAZ: 512, CAZAN: 1024, INCALZ: 2048 } as const;
+export const FLAG = { DUP: 1, BATT: 2, BTN: 4, MAG: 8, STATUS: 32, INACTIVE: 64, BILLED: 128, ACTIVE: 256, ARAGAZ: 512, CAZAN: 1024, INCALZ: 2048,
+  /** raportul de activitate din SCADA (lib/meter-activity-report.ts): «S…» nedefectat (Total Module) · instalat (SPID valid + DIST / KONT) · metoda DIST */
+  RPT_S: 4096, RPT_INST: 8192, RPT_DIST: 16384 } as const;
 /** Coloanele text suplimentare ca în lista din SCADA: SPID, ContPersonal, Contor SN, adresa (strada), bloc / casă, apartament. */
 export const XSTR = ["xsp", "xcp", "xsn", "xsr", "xhs", "xap"] as const;
 export type XKey = (typeof XSTR)[number];
@@ -85,6 +87,8 @@ export type ColsWire = {
   /** litri la instalare (Instalation_Litres) și data calibrării (ms, Data_Calibrarii); null = lipsesc */
   il: (number | null)[];
   cal: (number | null)[];
+  /** «CC&B update» = atributul UPDATED_DATE din SCADA (ultima actualizare din facturarea CC&B), ms; null = lipsește */
+  ccb: (number | null)[];
   /** coordonate (grade): latitudine / longitudine; null = fără coordonate */
   la: (number | null)[];
   lo: (number | null)[];
@@ -122,6 +126,7 @@ export type RowView = {
   xsp: string; xcp: string; xsn: string; xsr: string; xhs: string; xap: string;
   il: number | null;
   cal: number | null;
+  ccb: number | null;
   lat: number | null;
   lon: number | null;
   branch: string | null;
@@ -152,7 +157,7 @@ export type MeterSummary = {
   ac?: number | null;
   ia?: number | null;
   /** SPID, cont personal, serie contor, stradă, bloc / casă, apartament, litri la instalare, data calibrării (ms): opționale în rezumatele vechi */
-  sp?: string; cp?: string; sn2?: string; sr?: string; hs?: string; apt?: string; il?: number | null; cl?: number | null;
+  sp?: string; cp?: string; sn2?: string; sr?: string; hs?: string; apt?: string; il?: number | null; cl?: number | null; cu?: number | null;
   /** latitudine / longitudine din atributele ThingsBoard (null = lipsesc sau sunt invalide) */
   la: number | null;
   lo: number | null;

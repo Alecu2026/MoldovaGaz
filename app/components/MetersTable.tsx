@@ -1,5 +1,6 @@
 "use client";
 
+import ActivityReport from "./ActivityReport";
 import dynamic from "next/dynamic";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { FLAG, METER_NAME, PROBLEM_FLAGS, activityOf, isStatusOk, type RowView } from "@/lib/meter-shared";
@@ -253,6 +254,7 @@ export default function MetersTable({ userId, antennas, warm, head, initialFilte
         <Stat k="Ultima citire" v={newestTs ? fmtTime(newestTs).slice(11) : "—"} s={newestTs ? <Ago ts={newestTs} /> : " "} />
       </section>
       )}
+      {statsOpen && store && result && <ActivityReport store={store} idx={result.idx} rev={rev} busy={pending} />}
 
       <div className="tabs" role="tablist" aria-label="Vedere">
         <button type="button" role="tab" id="tab-table" aria-selected={view === "table"} aria-controls="panel-view" onClick={() => setView("table")}>
@@ -608,6 +610,7 @@ function Row({ r, i, top, selected, onOpen, onDevice, onSerial, flow, now, cols 
       case "xcz": return <div key={c} role="cell">{yesNo((f & FLAG.CAZAN) !== 0, "Cazan")}</div>;
       case "xin": return <div key={c} role="cell">{yesNo((f & FLAG.INCALZ) !== 0, "Încălzire")}</div>;
       case "cal": return <div key={c} role="cell" className="mono cell-main">{r.cal !== null && r.cal > 946_684_800_000 ? dmy(r.cal) : dash}</div>;
+      case "ccb": return <div key={c} role="cell" className="mono cell-main">{r.ccb !== null && r.ccb > 946_684_800_000 ? dmy(r.ccb) : dash}</div>;
       case "br":
         return <div key={c} role="cell"><div className="cell-main" title={r.branch ?? undefined}>{r.branch ?? "—"}</div></div>;
       case "ct":

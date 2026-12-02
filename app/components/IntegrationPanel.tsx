@@ -8,6 +8,7 @@ import { ColumnChart, type Bar } from "./charts/primitives";
 import KeptBrowser from "./KeptBrowser";
 import SeenBrowser from "./SeenBrowser";
 import ChannelsWidget from "./ChannelsWidget";
+import LossDiagnostics from "./LossDiagnostics";
 import ExpandButton, { useExpand } from "./Expand";
 import Board from "./Board";
 import Widget from "./Widget";
@@ -138,7 +139,7 @@ export default function IntegrationPanel({ can }: { can: Can }) {
         <div className={`stat ${s && s.depth > 1000 ? "alert" : ""}`}><div className="k">În cutia de intrare</div><div className="v">{s ? nf.format(s.depth) : "—"}</div><div className="s">{s ? `cel mai vechi: ${age(s.oldestAgeMs)} · limita ${nf.format(s.maxInbox)}` : " "}</div></div>
         <div className="stat"><div className="k">Ultimul pachet aplicat</div><div className="v">{s?.lastBatch ? `${nf.format(s.lastBatch.n)}` : "—"}</div><div className="s">{s?.lastBatch ? `${s.lastBatch.ms} ms · ${clock(s.lastBatch.at)}` : "încă niciunul"}</div></div>
         <div className="stat"><div className="k">Durată pachet (p50 / p95)</div><div className="v" style={{ fontSize: 18 }}>{s?.batchP50 != null ? `${s.batchP50} / ${s.batchP95} ms` : "—"}</div><div className="s">ultimele 100 de pachete</div></div>
-        <div className={`stat ${s && s.acceptP95 != null && s.acceptP95 > 150 ? "alert" : ""}`}><div className="k">Răspuns la o cerere (p50 / p95 / max)</div><div className="v" style={{ fontSize: 18 }}>{s?.acceptP50 != null ? `${s.acceptP50} / ${s.acceptP95} / ${s.acceptMax} ms` : "—"}</div><div className="s">cât așteaptă expeditorul (Node-RED, ChirpStack) până primește „accepted”</div></div>
+        <div className={`stat ${s && s.acceptP95 != null && s.acceptP95 > 150 ? "alert" : ""}`}><div className="k">Răspuns la o cerere (p50 / p95 / max)</div><div className="v" style={{ fontSize: 18 }}>{s?.acceptP50 != null ? `${s.acceptP50} / ${s.acceptP95} / ${s.acceptMax} ms` : "—"}</div><div className="s">cât așteaptă expeditorul până primește „accepted” · erori {s ? nf.format(s.totals.errors) : "—"}</div></div>
         <div className={`stat ${s && s.keptCount > 0 ? "alert" : ""}`}><div className="k">Păstrate pentru procesare ulterioară</div><div className="v">{s ? nf.format(s.keptCount) : "—"}</div><div className="s">{can.edit && <button type="button" className="btn btn-sm" onClick={reprocess}>Reia acum</button>} {reMsg ?? "alt format / contor necunoscut"}</div></div>
         <div className={`stat ${s && s.deadCount > 0 ? "alert" : ""}`}><div className="k">Respinse la aplicare</div><div className="v">{s ? nf.format(s.deadCount) : "—"}</div><div className="s">în „integration_dead” (30 de zile)</div></div>
       </section>
@@ -255,6 +256,7 @@ export default function IntegrationPanel({ can }: { can: Can }) {
             </Widget>
           ) },
           { id: "channels", title: "Comparație canale: MQTT / HTTP", node: <ChannelsWidget key="channels" /> },
+          { id: "lossdiag", title: "Diagnostic pierderi: minut cu minut", node: <LossDiagnostics key="lossdiag" /> },
           { id: "seen", title: "De la care contoare vin datele", node: <SeenBrowser key="seen" /> },
           { id: "kept", title: "Toate datele păstrate", node: <KeptBrowser key="kept" canClear={can.delete} /> },
           { id: "keptdev", title: "Păstrate, pe dispozitiv", node: (

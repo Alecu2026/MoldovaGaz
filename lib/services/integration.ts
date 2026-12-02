@@ -7,7 +7,9 @@ import { COLLECTIONS, col, getDb } from "../mongo";
 import { trackCounters } from "./counters";
 import { recordGateways } from "./gateways";
 import { bumpMeterEpoch, getStore } from "./meter-dataset";
-import { existingUplinks, settleUplinks, trackOf, trackUplinks, type Channel, type UplinkTrack } from "./uplinks";
+import { coalescer } from "../coalesce";
+import { noteAccept, noteArrival, noteError, noteInflight } from "./minutes";
+import { enqueueLate, enqueueTrack, knownUplinks, noteArrivals, rememberUplinks, settleUplinks, trackOf, type Channel, type UplinkTrack } from "./uplinks";
 
 /**
  * INTEGRARE — primirea mesajelor de contor direct de la rețeaua LoRaWAN / antene, FĂRĂ să se piardă niciunul.
@@ -35,7 +37,7 @@ type InboxDoc = { _id: ObjectId; id: string; at: number; m: IntegrationMsg };
 type Ev = { at: number; id: string; name: string; status: string };
 type State = {
   started: boolean; running: boolean; reprocessing: boolean; timer: ReturnType<typeof setTimeout> | null; failDelay: number; lastError: string | null;
-  received: number; rejected: number; kept: number; processed: number; created: number; updated: number; unchanged: number; dead: number; busy: number;
+  received: number; rejected: number; kept: number; processed: number; created: number; updated: number; unchanged: number; dead: number; busy: number; errors: number;
   /** mesaje primite pe canale (după rută / antet / format) și uplink-uri primite a doua oară (celălalt canal sau reîncercate): salvate în evidență, neprelucrate încă o dată */
   rxMqtt: number; rxHttp: number; duplicates: number;
   sec: Map<number, { rx: number; ok: number; mq: number; ht: number }>; events: Ev[]; lastBatch: { n: number; ms: number; at: number } | null; batchMs: number[];
@@ -47,7 +49,7 @@ const g = globalThis as unknown as { __integ?: State };
 function st(): State {
   return (g.__integ ??= {
     started: false, running: false, reprocessing: false, timer: null, failDelay: 0, lastError: null,
-    received: 0, rejected: 0, kept: 0, processed: 0, created: 0, updated: 0, unchanged: 0, dead: 0, busy: 0, rxMqtt: 0, rxHttp: 0, duplicates: 0,
+    received: 0, rejected: 0, kept: 0, processed: 0, created: 0, updated: 0, unchanged: 0, dead: 0, busy: 0, errors: 0, rxMqtt: 0, rxHttp: 0, duplicates: 0,
     sec: new Map(), events: [], lastBatch: null, batchMs: [], accMs: [], depth: { at: 0, n: 0 }, maps: null, indexed: false,
   });
 }
@@ -131,7 +133,36 @@ function keptDoc(raw: unknown, reason: string, at: number): { at: number; reason
  * Salvează DURABIL tot ce a primit. Mesajele valide merg în cutia de intrare (se aplică pe contoare); orice altceva (alt format, contor necunoscut, text) se păstrează
  * în `integration_raw`, cu motivul, pentru procesare ulterioară — nu se refuză. Aruncă (⇒ fără răspuns de succes) doar dacă salvarea eșuează sau cutia e plină.
  */
+/** Salvarea în cutia de intrare: o singură scriere cu jurnal (j) pentru toate cererile care sosesc cât timp o scriere e în curs (vezi lib/coalesce.ts). 200 = salvat durabil. */
+const saveInbox = coalescer<{ id: string; at: number; m: IntegrationMsg }>(async (docs) => {
+  const inbox = await col<Document>(INBOX);
+  for (let i = 0; i < docs.length; i += 1000) await inbox.insertMany(docs.slice(i, i + 1000) as never, { ordered: false, writeConcern: { w: 1, j: true } });
+});
+
+/** O cerere la care am răspuns cu eroare (se vede în pagina Integrare). */
+export const countError = (): void => { st().errors++; noteError(Date.now()); };
+
+/**
+ * Uplink-urile aflate ACUM în prelucrare, pe chei: același uplink poate sosi pe MQTT și pe HTTP în aceeași clipă (ChirpStack le publică deodată), înainte ca prima cerere să-l fi salvat și să-l fi
+ * pus în evidență. A doua cerere așteaptă prima (nu salvează încă o dată); dacă prima a eșuat, a doua îl prelucrează ea.
+ */
+type Claims = { keys: string[]; done: Promise<void>; release: () => void };
+const cl = globalThis as unknown as { __integClaims?: Map<string, Promise<void>> };
 export async function accept(items: unknown[], channel: Channel | null = null): Promise<AcceptResult> {
+  const claims = (cl.__integClaims ??= new Map());
+  noteInflight(1, Date.now());
+  let release!: () => void;
+  const ctx: Claims = { keys: [], done: new Promise<void>((r) => { release = r; }), release: () => release() };
+  try {
+    return await acceptInner(items, channel, ctx, claims);
+  } finally {
+    noteInflight(-1, Date.now());
+    for (const k of ctx.keys) if (claims.get(k) === ctx.done) claims.delete(k);
+    ctx.release();
+  }
+}
+
+async function acceptInner(items: unknown[], channel: Channel | null, ctx: Claims, claims: Map<string, Promise<void>>): Promise<AcceptResult> {
   const s = st();
   const now = Date.now();
   const t0 = performance.now();
@@ -143,6 +174,7 @@ export async function accept(items: unknown[], channel: Channel | null = null): 
   for (const it of items) if ((channel ?? (typeof it === "object" && it !== null && !Array.isArray(it) ? uplinkVia(it as Record<string, unknown>) : "mqtt")) === "http") nHttp++;
   s.rxHttp += nHttp;
   s.rxMqtt += items.length - nHttp;
+  noteArrival(items.length - nHttp, nHttp, now);
   b.ht += nHttp;
   b.mq += items.length - nHttp;
   const kept: { at: number; reason: string; raw: unknown; truncated?: true }[] = [];
@@ -159,16 +191,29 @@ export async function accept(items: unknown[], channel: Channel | null = null): 
     const tr = trackOf(p.msg, p.raw, channel);
     if (tr) { tracked.push(tr); keyOf.set(p, tr.key); }
   }
-  const already = tracked.length ? await existingUplinks([...new Set(tracked.map((x) => x.key))]) : new Set<string>();
+  const already = tracked.length ? await knownUplinks([...new Set(tracked.map((x) => x.key))]) : new Set<string>();
   const inRequest = new Set<string>();
   let duplicates = 0;
+  const waiting: { p: { msg: IntegrationMsg; raw: unknown }; k: string; other: Promise<void> }[] = [];
   const fresh = parsed.filter((p) => {
     const k = keyOf.get(p);
     if (!k) return true;
     if (already.has(k) || inRequest.has(k)) { duplicates++; return false; }
     inRequest.add(k);
+    const other = claims.get(k);
+    if (other) { waiting.push({ p, k, other }); return false; } // îl prelucrează deja o altă cerere
+    claims.set(k, ctx.done);
+    ctx.keys.push(k);
     return true;
   });
+  if (waiting.length) {
+    // cel mult 3 s (două cereri în lot, cu chei încrucișate, s-ar putea aștepta reciproc; după timp, îl prelucrăm noi: aplicarea e idempotentă)
+    let tm: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.all(waiting.map((w) => w.other)), new Promise<void>((r) => { tm = setTimeout(r, 3000); })]);
+    clearTimeout(tm);
+    const nowKnown = await knownUplinks(waiting.map((w) => w.k));
+    for (const w of waiting) { if (nowKnown.has(w.k)) duplicates++; else fresh.push(w.p); } // prima cerere a eșuat: îl prelucrăm noi
+  }
   const docs: { id: string; at: number; m: IntegrationMsg }[] = [];
   if (fresh.length) {
     const r = fresh.some((x) => !x.msg.id) ? await resolver() : null;
@@ -185,8 +230,7 @@ export async function accept(items: unknown[], channel: Channel | null = null): 
     }
     const wc = { w: 1 as const, j: true };
     if (docs.length) {
-      const inbox = await col<Document>(INBOX);
-      for (let i = 0; i < docs.length; i += 1000) await inbox.insertMany(docs.slice(i, i + 1000) as never, { ordered: false, writeConcern: wc });
+      await saveInbox(docs); // cererile concurente se salvează ÎMPREUNĂ, cu o singură scriere cu jurnal
       s.depth.n += docs.length;
     }
     if (kept.length) {
@@ -197,13 +241,17 @@ export async function accept(items: unknown[], channel: Channel | null = null): 
     if (docs.length) kick();
   }
   // evidența pe canale (abia după ce mesajele sunt salvate: o dublură nu trebuie să dispară dacă salvarea a eșuat) și numerele de pe mesaje (verificarea continuității)
-  await Promise.all([trackUplinks(tracked, now), trackCounters(items, now)]);
+  enqueueLate(noteArrivals(tracked, now), now); // copia sosită pe celălalt canal după timpul de așteptare = mesaj ÎNTÂRZIAT, nu pierdut
+  rememberUplinks(tracked, now); // dublurile se recunosc imediat, din memorie
+  enqueueTrack(tracked, now); // evidența pe canale se scrie în fundal, în lot: cererea nu o așteaptă
+  await trackCounters(items, now);
   s.duplicates += duplicates;
   s.rejected += kept.length;
   b.ok += docs.length;
   for (const d of docs.slice(0, 20)) pushEv(s, { at: now, id: d.id, name: d.m.name ?? "", status: "primit" });
   for (const k of kept.slice(0, 5)) pushEv(s, { at: now, id: "", name: k.reason.slice(0, 60), status: "păstrat" });
   const reasons = [...new Set(kept.map((k) => k.reason))].slice(0, 5);
+  noteAccept(performance.now() - t0, s.depth.n, Date.now());
   s.accMs.push(Math.round((performance.now() - t0) * 10) / 10);
   if (s.accMs.length > 200) s.accMs.shift();
   return { received: items.length, accepted: docs.length + duplicates, kept: kept.length, ...(duplicates ? { duplicates } : {}), ...(reasons.length ? { reasons } : {}) };
@@ -391,7 +439,7 @@ export function startIntegrationWorker(): void {
 
 export type IntegrationStats = {
   enabled: boolean; startedWorker: boolean; depth: number; oldestAgeMs: number | null; lastError: string | null;
-  totals: { received: number; kept: number; rejected: number; processed: number; created: number; updated: number; unchanged: number; dead: number; busy: number; rxMqtt: number; rxHttp: number; duplicates: number };
+  totals: { received: number; kept: number; rejected: number; processed: number; created: number; updated: number; unchanged: number; dead: number; busy: number; /** cereri la care am răspuns cu eroare (503 / 500): expeditorul le reîncearcă */ errors: number; rxMqtt: number; rxHttp: number; duplicates: number };
   /** mesaje primite pe secundă, în total și pe canale (MQTT / HTTP), ultimele 60 de secunde */
   perSecond: { rx: number[]; ok: number[]; mqtt: number[]; http: number[] }; rateRx10: number; rateOk10: number; rateMqtt10: number; rateHttp10: number;
   lastBatch: { n: number; ms: number; at: number } | null; batchP50: number | null; batchP95: number | null;
@@ -419,7 +467,7 @@ export async function integrationStats(): Promise<IntegrationStats> {
   const apct = (p: number) => (acc.length ? Math.round(acc[Math.min(acc.length - 1, Math.floor(acc.length * p))]) : null);
   return {
     enabled: (process.env.INTEGRATION_TOKEN ?? "").trim().length >= 24, startedWorker: s.started, depth: n, oldestAgeMs: oldest?.at ? Date.now() - oldest.at : null, lastError: s.lastError,
-    totals: { received: s.received, kept: s.kept, rejected: s.rejected, processed: s.processed, created: s.created, updated: s.updated, unchanged: s.unchanged, dead: s.dead, busy: s.busy, rxMqtt: s.rxMqtt, rxHttp: s.rxHttp, duplicates: s.duplicates },
+    totals: { received: s.received, kept: s.kept, rejected: s.rejected, processed: s.processed, created: s.created, updated: s.updated, unchanged: s.unchanged, dead: s.dead, busy: s.busy, errors: s.errors, rxMqtt: s.rxMqtt, rxHttp: s.rxHttp, duplicates: s.duplicates },
     perSecond: { rx, ok, mqtt, http }, rateRx10: Math.round((sum(rx.slice(-10)) / 10) * 10) / 10, rateOk10: Math.round((sum(ok.slice(-10)) / 10) * 10) / 10,
     rateMqtt10: Math.round((sum(mqtt.slice(-10)) / 10) * 10) / 10, rateHttp10: Math.round((sum(http.slice(-10)) / 10) * 10) / 10,
     lastBatch: s.lastBatch, batchP50: pct(0.5), batchP95: pct(0.95), acceptP50: apct(0.5), acceptP95: apct(0.95), acceptMax: apct(1), events: s.events.slice(-40).reverse(), maxInbox: MAX_INBOX, deadCount, keptCount,
