@@ -365,7 +365,8 @@ async function drainOnce(): Promise<number> {
       if (set && r.used) used.push({ set, ...r.used });
       readings.push(r.doc);
       // istoricul pe ore: valorile orare din mesaj + valoarea curentă, în litri
-      const points = [...(msg.hrs ?? []), ...(msg.pulse ? [[msg.pulse.t, msg.pulse.v] as [number, number]] : [])]
+      // la un volum care nu se potrivește nu se scriu nici valorile pe ore
+      const points = r.held ? [] : [...(msg.hrs ?? []), ...(msg.pulse ? [[msg.pulse.t, msg.pulse.v] as [number, number]] : [])]
         .filter(([t]) => t >= (r.calibratedAt ?? 0))
         .map(([t, p]) => [t, litresOf(r.doc.attrs, p, r.doc.tb.name)] as const).filter((x): x is readonly [number, number] => x[1] !== null).map(([t, l]) => [t, l] as HourPoint);
       if (points.length) hours.push({ id, points });

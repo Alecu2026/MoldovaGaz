@@ -173,6 +173,9 @@ export function litresOf(attrs: Record<string, unknown>, pulse: number, name = "
   return litres >= 0 ? litres : null;
 }
 
+/** Cu cât poate depăși volumul calculat pe cel știut plus impulsurile noi, înainte să fie socotit o greșeală în atributele contorului (100 m³). */
+const MAX_UNEXPLAINED_L = 100_000;
+
 /** Cât timp rămâne valabilă o cerere de calibrare («Module Calibration»), ca în SCADA: 7 ore. */
 export const CALIBRATION_WAIT_MS = 7 * 3_600_000;
 /** Ce a cerut instalatorul și încă n-a ajuns pe contor: un document pe contor, aplicat de următorul mesaj al lui (scris separat de contor, ca un pachet în lucru să nu-l suprascrie). */
@@ -235,6 +238,8 @@ export type Derived = {
   status: "created" | "updated" | "unchanged";
   /** ce s-a consumat din cererea instalatorului: litrii puși pe contor / calibrarea făcută sau expirată */
   used?: { litres: boolean; calibration: boolean };
+  /** volumul calculat nu se potrivește cu cel știut (atribute greșite sau o calibrare nefăcută): n-a fost aplicat */
+  held?: boolean;
   /** momentul mesajului care a calibrat modulul (valorile pe ore dinaintea lui se calculau cu alt punct de pornire) */
   calibratedAt?: number;
 };
@@ -266,13 +271,21 @@ export function mergeDerive(existing: MeterDocIng | null, id: string, msg: Integ
     attrs.Data_Calibrarii = String(calibration.t);
   }
 
-  // volumul total din contorul de impulsuri (vezi litresOf); ca în SCADA poate și să scadă (recalibrare, modul repornit). Verificat pe date reale.
+  // volumul total din contorul de impulsuri (vezi litresOf). Verificat pe date reale.
+  // Singur, volumul nu scade și nu sare: la unele contoare atributele nu se potrivesc cu volumul știut (calibrare nefăcută, litri greșiți), iar rezultatul ar strica citirea
+  // pentru facturare. Se schimbă așa doar printr-o calibrare sau prin litrii introduși la noi.
+  let held = false;
   if (pulse) {
     const litres = litresOf(attrs, pulse.v, name);
-    if (litres !== null) {
+    const last = existing?.attrs.c_couterPulse;
+    const prevPulse = last === undefined || last === null || last === "" ? NaN : Number(last);
+    const known = before ? Number(before.v) * 1000 : NaN;
+    if (litres !== null && Number.isFinite(known) && !calibration && set?.litres === undefined) {
+      const counted = Number.isFinite(prevPulse) ? Math.max(0, pulse.v - prevPulse) * 10 : 0;
+      held = litres < known - 0.5 || litres - known - counted > MAX_UNEXPLAINED_L;
+    }
+    if (litres !== null && !held) {
       // consumul = impulsurile noi × 10 L: o calibrare sau alți litri de instalare schimbă volumul, dar nu sunt gaz consumat
-      const last = existing?.attrs.c_couterPulse;
-      const prevPulse = last === undefined || last === null || last === "" ? NaN : Number(last);
       if (before) addConsumption(tel, { t: before.t, litres: Number.isFinite(prevPulse) ? litres - (pulse.v - prevPulse) * 10 : Number(before.v) * 1000 }, { t: pulse.t, litres });
       tel.Volume_m3_Total = { t: pulse.t, v: (litres / 1000).toFixed(3) };
       tel.Volume_m3_Total_ts = { t: pulse.t, v: tel.Volume_m3_Total.v }; // activitatea (citirea) se țese după aceeași valoare, ca să nu rămână în urma unei valori vechi
@@ -308,7 +321,9 @@ export function mergeDerive(existing: MeterDocIng | null, id: string, msg: Integ
   const status = !existing ? "created" : existing.h === doc.h ? "unchanged" : "updated";
   return {
     doc, status,
-    ...(set ? { used: { litres: set.litres !== undefined, calibration: calibration !== null || expired } } : {}),
+    // litrii rămân în așteptare până îi folosește un mesaj cu impulsuri
+    ...(set ? { used: { litres: set.litres !== undefined && pulse !== null, calibration: calibration !== null || expired } } : {}),
+    ...(held ? { held } : {}),
     ...(calibration ? { calibratedAt: calibration.t } : {}),
   };
 }
