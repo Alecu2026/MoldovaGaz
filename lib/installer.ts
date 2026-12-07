@@ -154,6 +154,46 @@ export function cleanPatch(body: unknown): { patch: Patch } | { error: string } 
 }
 
 /**
+ * Preluarea, o singură dată, a datelor de montaj introduse de instalatori în SCADA (după ce aplicația nu mai citește din SCADA). Un element = un contor:
+ * `litres` = Instalation_Litres; calibrarea fie făcută deja acolo (`initial` = ModuleInitialValue, `initialAt` = momentul ei), fie doar cerută (`calibrateAt` = momentul cererii,
+ * expiră ca orice cerere); `contorNr`; `by` = cine a introdus în SCADA; `at` = momentul modificării. Momentele trebuie să fie din ultimele 3 zile.
+ */
+export type ImportItem = { id: string; name?: string; litres?: number; initial?: number; initialAt?: number; calibrateAt?: number; contorNr?: string; by: string; at: number };
+export const IMPORT_MAX = 2000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export function cleanImport(body: unknown, now: number): { items: ImportItem[] } | { error: string } {
+  const list = (body as { items?: unknown } | null)?.items;
+  if (!Array.isArray(list) || !list.length) return { error: "Trimite { items: [...] }." };
+  if (list.length > IMPORT_MAX) return { error: `Cel mult ${IMPORT_MAX} contoare odată.` };
+  const okTime = (t: unknown): t is number => typeof t === "number" && Number.isFinite(t) && t >= now - 3 * 86_400_000 && t <= now + 300_000;
+  const items: ImportItem[] = [], seen = new Set<string>();
+  for (const [i, raw] of list.entries()) {
+    const x = (raw ?? {}) as Record<string, unknown>, bad = (why: string) => ({ error: `Elementul ${i + 1}: ${why}` });
+    const id = String(x.id ?? "");
+    if (!UUID.test(id)) return bad("id invalid.");
+    if (seen.has(id)) return bad("contor repetat.");
+    seen.add(id);
+    if (!okTime(x.at)) return bad("momentul modificării lipsește sau nu e din ultimele 3 zile.");
+    const by = String(x.by ?? "").trim();
+    if (!by || by.length > 80) return bad("«by» lipsește sau e prea lung.");
+    const it: ImportItem = { id, by, at: x.at };
+    if (x.name !== undefined) it.name = String(x.name).slice(0, 80);
+    if (x.litres !== undefined) { if (typeof x.litres !== "number" || !Number.isFinite(x.litres) || x.litres < 0 || x.litres > 1e9) return bad("litri invalizi."); it.litres = x.litres; }
+    if (x.initial !== undefined) {
+      if (typeof x.initial !== "number" || !Number.isInteger(x.initial) || x.initial < 0 || x.initial > 2e9) return bad("valoare de pornire invalidă.");
+      if (!okTime(x.initialAt)) return bad("momentul calibrării lipsește sau nu e din ultimele 3 zile.");
+      it.initial = x.initial; it.initialAt = x.initialAt;
+    }
+    if (x.calibrateAt !== undefined) { if (!okTime(x.calibrateAt)) return bad("momentul cererii de calibrare nu e din ultimele 3 zile."); it.calibrateAt = x.calibrateAt; }
+    if (it.initial !== undefined && it.calibrateAt !== undefined) return bad("ori calibrare făcută (initial), ori cerută (calibrateAt), nu amândouă.");
+    if (x.contorNr !== undefined) { const s = String(x.contorNr).trim(); if (!s || s.length > 40) return bad("ContorNr invalid."); it.contorNr = s; }
+    if (it.litres === undefined && it.initial === undefined && it.calibrateAt === undefined && it.contorNr === undefined) return bad("nimic de preluat.");
+    items.push(it);
+  }
+  return { items };
+}
+
+/**
  * Ce trebuie să ajungă pe contor după o salvare (ca în SCADA): litrii de pe cadran când s-au schimbat sau când se cere calibrarea, și cererea de calibrare
  * («Module Calibration»). `before` = ce arăta formularul; null = nimic de trimis.
  */

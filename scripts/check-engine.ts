@@ -21,7 +21,7 @@ import { writeSource } from "../lib/source-sync";
 import * as NA from "../lib/night-analysis";
 import { RESTART_GAP, counterOf, countersOf, lostOf, newStream, observe, summarize } from "../lib/integration-counter";
 import { distanceKm as kmDist } from "../lib/geo";
-import { activity, cleanPatch, parseQr, qrNotInDb, queryInstaller, settingChange } from "../lib/installer";
+import { activity, cleanImport, cleanPatch, parseQr, qrNotInDb, queryInstaller, settingChange } from "../lib/installer";
 import { decodeImage, photoPath, processImage, validId } from "../lib/photos";
 import { atName, csvCell, fmtDmy, fmtLocal, fmtUtc, latestAt, localToUtc, mergePoints, monthStartAt, radioOf, readingLine, reportBatches } from "../lib/report-readings";
 import { DAY as GDAY, buildStats, dayRange, foldDays, type DayAgg, type GwSum } from "../lib/gateway-stats";
@@ -839,7 +839,25 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
     const wrong = (inst: number) => mergeDerive({ ...v1, attrs: { ...v1.attrs, Instalation_Litres: inst } }, v1._id, pm(345518, 101), now);
     check("protecție: atribute care ar face volumul să scadă sau să sară peste 100 m³ nu se aplică; consumul real mare (explicat de impulsuri) se aplică", wrong(89).held === true && wrong(89).doc.s.v === 8612.099 && wrong(5157149 + 200_000).held === true && !wrong(5157149 + 50_000).held && mergeDerive(v1, v1._id, pm(345508 + 40_000, 101), now).doc.s.v === 9012.099, JSON.stringify([wrong(89).doc.s.v, wrong(5157149 + 200_000).doc.s.v]));
     const fix = mergeDerive({ ...v1, attrs: { ...v1.attrs, Instalation_Litres: 89 } }, v1._id, pm(345518, 101), now, { _id: v1._id, litres: 89, calibrateAt: now.getTime(), at: 1 });
-    check("protecție: calibrarea cerută la noi se aplică și când volumul scade; litrii așteaptă un mesaj cu impulsuri", fix.doc.s.v === 0.089 && !fix.held && mergeDerive(v1, v1._id, { ...pm(345518, 101), pulse: null }, now, { _id: v1._id, litres: 5, at: 1 }).used?.litres === false);
+    // calibrare făcută deja în SCADA (preluată o dată): valoarea de pornire de acolo se pune întocmai, nu impulsurile mesajului
+    const scadaAt = at - 2 * 3_600_000;
+    const pre = mergeDerive({ ...v1, attrs: { ...v1.attrs, Instalation_Litres: 89 } }, v1._id, pm(345530, 101), now, { _id: v1._id, litres: 89, initial: 345518, initialAt: scadaAt, at: 1 });
+    check("calibrare din SCADA: valoarea de pornire de acolo se aplică întocmai (89 L + 12 impulsuri = 0,209 m³), și când volumul scade; data calibrării = cea din SCADA; cererea se consumă",
+      pre.doc.s.v === 0.209 && !pre.held && pre.doc.attrs.ModuleInitialValue === 345518 && pre.doc.s.cl === scadaAt && pre.used?.calibration === true && pre.used.litres === true && pre.calibratedAt === scadaAt, JSON.stringify({ v: pre.doc.s.v, cl: pre.doc.s.cl, u: pre.used, h: pre.held }));
+    const preOld = mergeDerive(v1, v1._id, pm(345510, 101), now, { _id: v1._id, litres: 89, initial: 345518, initialAt: scadaAt, at: 1 });
+    check("calibrare din SCADA: un mesaj cu mai puține impulsuri decât valoarea de pornire n-o consumă și nu strică volumul", preOld.used?.calibration === false && preOld.doc.attrs.ModuleInitialValue === v1.attrs.ModuleInitialValue);
+    const preCal = mergeDerive(v1, v1._id, pm(345540, 101), now, { _id: v1._id, litres: 89, initial: 345518, initialAt: scadaAt, calibrateAt: at, at: 1 });
+    // preluarea datelor de montaj din SCADA: doar date valide, recente, fără calibrare făcută ȘI cerută deodată
+    const ID = "fbc39230-6895-11f1-b6fa-bf4e767a1db8", TI = NOW - 3_600_000;
+    const ci = (it: object) => cleanImport({ items: [{ id: ID, by: "x@scada.md", at: TI, ...it }] }, NOW);
+    const good = ci({ litres: 89, initial: 5976, initialAt: TI, contorNr: " 45118065 " });
+    check("preluare din SCADA: elementele valide trec (ContorNr curățat); greșite ⇒ eroare", "items" in good && good.items[0].contorNr === "45118065" && good.items[0].initial === 5976
+      && "error" in ci({ litres: 89, initial: 1, initialAt: TI, calibrateAt: TI }) && "error" in ci({ litres: -1 }) && "error" in ci({ initial: 5 }) && "error" in ci({ initial: 1.5, initialAt: TI }) && "error" in ci({ calibrateAt: NOW - 4 * 86_400_000 })
+      && "error" in ci({}) && "error" in cleanImport({ items: [{ id: "x", by: "a", at: TI, litres: 1 }] }, NOW) && "error" in cleanImport({ items: [{ id: ID, by: "a", at: TI, litres: 1 }, { id: ID, by: "a", at: TI, litres: 2 }] }, NOW) && "error" in cleanImport({ items: [] }, NOW));
+    const impSrc = readFileSync("app/api/installer/import/route.ts", "utf8"), impSvc = readFileSync("lib/services/installer.ts", "utf8");
+    check("preluare din SCADA: doar administratorii, fiecare contor intră în jurnal; ce e mai nou la noi nu se suprascrie", impSrc.includes('apiGuard("admin")') && impSrc.includes("logAuditMany") && impSrc.includes('"installer.import_scada"') && impSvc.includes("d.updatedAt.getTime() > it.at"));
+    check("calibrare din SCADA: o cerere de calibrare nouă (făcută la noi) are întâietate", preCal.doc.attrs.ModuleInitialValue === 345540 && preCal.doc.s.v === 0.089 && preCal.used?.calibration === true);
+    check("protecție: calibrarea cerută la noi se aplică și când volumul scade; litrii așteaptă un mesaj cu impulsuri",fix.doc.s.v === 0.089 && !fix.held && mergeDerive(v1, v1._id, { ...pm(345518, 101), pulse: null }, now, { _id: v1._id, litres: 5, at: 1 }).used?.litres === false);
     // formatele reale: cele mai multe mesaje au doar valori pe ore (cu ceas greșit), modulele ACC au CounterVal
     const hoursOnly = U(up({ fCnt: 101 }, [{ cmd: 23, ieType: "HoursDataMul", values: [{ channel: 0, time: "2002-07-05T15:00:00Z", value: 345520 }, { channel: 0, time: "2002-07-05T16:00:00Z", value: 345530 }, { channel: 1, time: "2002-07-05T16:00:00Z", value: 7 }] }, { cmd: 96, ieType: "LastEventSeq", status: { offline: true } }]));
     const oneCh = U(up({ fCnt: 101 }, [{ cmd: 64, ieType: "HoursData", values: [{ time: "2004-11-17T20:00:00Z", value: 7 }, { time: "2004-11-17T21:00:00Z", value: 9 }] }]));

@@ -53,6 +53,7 @@ export const ACTIONS: Record<string, ActionMeta> = {
   "lorawan.antenna_delete": A("lorawan", "Antenă scoasă din evidență", "Antenă scoasă", "warn"),
   "installer.save": A("installer", "Date de montaj salvate", "Date montaj"),
   "installer.photo": A("installer", "Poză contor salvată", "Poză contor"),
+  "installer.import_scada": A("installer", "Date de montaj preluate din SCADA", "Preluat din SCADA", "warn"),
   "antenna.save": A("antennas", "Datele antenei salvate", "Date antenă"),
   "antenna.photo": A("antennas", "Poză antenă salvată", "Poză antenă"),
   "integration.reprocess": A("integration", "Date păstrate reluate", "Reluare date"),

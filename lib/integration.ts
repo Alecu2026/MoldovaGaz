@@ -182,7 +182,12 @@ const LATE_PULSES = 1000;
 export const CALIBRATION_WAIT_MS = 7 * 3_600_000;
 /** Ce a cerut instalatorul și încă n-a ajuns pe contor: un document pe contor, aplicat de următorul mesaj al lui (scris separat de contor, ca un pachet în lucru să nu-l suprascrie). */
 export const SETTINGS_COLLECTION = "meter_settings";
-export type MeterSetting = { _id: string; litres?: number; calibrateAt?: number; at: number };
+export type MeterSetting = {
+  _id: string; litres?: number; calibrateAt?: number;
+  /** valoarea de pornire a modulului stabilită deja în altă parte (calibrare făcută în SCADA): se pune întocmai, cu momentul ei, la următorul mesaj cu impulsuri */
+  initial?: number; initialAt?: number;
+  at: number;
+};
 
 /** Cât poate fi de veche citirea dinaintea unei zile / luni noi ca să servească drept punct de plecare. */
 const BASE_MAX_AGE_MS = 36 * 3_600_000;
@@ -274,6 +279,12 @@ export function mergeDerive(existing: MeterDocIng | null, id: string, msg: Integ
     attrs.ModuleInitialValue = String(calibration.v);
     attrs.Data_Calibrarii = String(calibration.t);
   }
+  // calibrare făcută deja (în SCADA): valoarea de pornire știută se pune întocmai; un mesaj cu mai puține impulsuri decât ea (mai vechi) n-o consumă
+  const preset = !calibration && set?.initial !== undefined && Number.isFinite(set.initial) && pulse && pulse.v >= set.initial ? set : null;
+  if (preset) {
+    attrs.ModuleInitialValue = String(preset.initial);
+    attrs.Data_Calibrarii = String(preset.initialAt ?? pulse!.t);
+  }
 
   // volumul total din contorul de impulsuri (vezi litresOf). Verificat pe date reale.
   // Singur, volumul nu scade și nu sare: la unele contoare atributele nu se potrivesc cu volumul știut (calibrare nefăcută, litri greșiți), iar rezultatul ar strica citirea
@@ -284,7 +295,7 @@ export function mergeDerive(existing: MeterDocIng | null, id: string, msg: Integ
     const last = existing?.attrs.c_couterPulse;
     const prevPulse = last === undefined || last === null || last === "" ? NaN : Number(last);
     const known = before ? Number(before.v) * 1000 : NaN;
-    if (litres !== null && Number.isFinite(known) && !calibration && set?.litres === undefined) {
+    if (litres !== null && Number.isFinite(known) && !calibration && !preset && set?.litres === undefined) {
       const counted = Number.isFinite(prevPulse) ? Math.max(0, pulse.v - prevPulse) * 10 : 0;
       // puțin mai puține impulsuri decât data trecută, iar atributele se potrivesc cu volumul știut: volumul rămâne, dar contorul a citit (nu e «fără date»)
       behind = pulse.v < prevPulse && prevPulse - pulse.v <= LATE_PULSES && Math.abs((litresOf(attrs, prevPulse, name) ?? NaN) - known) <= 0.5;
@@ -337,8 +348,8 @@ export function mergeDerive(existing: MeterDocIng | null, id: string, msg: Integ
   return {
     doc, status,
     // litrii rămân în așteptare până îi folosește un mesaj cu impulsuri
-    ...(set ? { used: { litres: set.litres !== undefined && pulse !== null, calibration: calibration !== null || expired } } : {}),
+    ...(set ? { used: { litres: set.litres !== undefined && pulse !== null, calibration: calibration !== null || expired || preset !== null } } : {}),
     ...(held ? { held } : {}),
-    ...(calibration ? { calibratedAt: calibration.t } : {}),
+    ...(calibration ? { calibratedAt: calibration.t } : preset ? { calibratedAt: preset.initialAt ?? pulse!.t } : {}),
   };
 }

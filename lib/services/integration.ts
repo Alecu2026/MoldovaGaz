@@ -387,8 +387,8 @@ async function drainOnce(): Promise<number> {
   // abia după scrierea contoarelor: ce s-a aplicat iese din coadă (o cerere mai nouă, cu alt `at`, rămâne)
   const done = used.filter((u) => u.litres || u.calibration);
   if (done.length) {
-    await settingsColl.bulkWrite(done.map((u) => ({ updateOne: { filter: { _id: u.set._id, at: u.set.at }, update: { $unset: { ...(u.litres ? { litres: "" as const } : {}), ...(u.calibration ? { calibrateAt: "" as const } : {}) } } } })), { ordered: false });
-    await settingsColl.deleteMany({ _id: { $in: done.map((u) => u.set._id) }, litres: { $exists: false }, calibrateAt: { $exists: false } });
+    await settingsColl.bulkWrite(done.map((u) => ({ updateOne: { filter: { _id: u.set._id, at: u.set.at }, update: { $unset: { ...(u.litres ? { litres: "" as const } : {}), ...(u.calibration ? { calibrateAt: "" as const, initial: "" as const, initialAt: "" as const } : {}) } } } })), { ordered: false });
+    await settingsColl.deleteMany({ _id: { $in: done.map((u) => u.set._id) }, litres: { $exists: false }, calibrateAt: { $exists: false }, initial: { $exists: false } });
   }
   await appendReadingsFor(await getDb(), readings);
   // o eroare în istoricul pe ore nu oprește aplicarea mesajelor
