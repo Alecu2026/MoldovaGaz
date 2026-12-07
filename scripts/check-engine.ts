@@ -840,6 +840,29 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
     check("protecție: atribute care ar face volumul să scadă sau să sară peste 100 m³ nu se aplică; consumul real mare (explicat de impulsuri) se aplică", wrong(89).held === true && wrong(89).doc.s.v === 8612.099 && wrong(5157149 + 200_000).held === true && !wrong(5157149 + 50_000).held && mergeDerive(v1, v1._id, pm(345508 + 40_000, 101), now).doc.s.v === 9012.099, JSON.stringify([wrong(89).doc.s.v, wrong(5157149 + 200_000).doc.s.v]));
     const fix = mergeDerive({ ...v1, attrs: { ...v1.attrs, Instalation_Litres: 89 } }, v1._id, pm(345518, 101), now, { _id: v1._id, litres: 89, calibrateAt: now.getTime(), at: 1 });
     check("protecție: calibrarea cerută la noi se aplică și când volumul scade; litrii așteaptă un mesaj cu impulsuri", fix.doc.s.v === 0.089 && !fix.held && mergeDerive(v1, v1._id, { ...pm(345518, 101), pulse: null }, now, { _id: v1._id, litres: 5, at: 1 }).used?.litres === false);
+    // formatele reale: cele mai multe mesaje au doar valori pe ore (cu ceas greșit), modulele ACC au CounterVal
+    const hoursOnly = U(up({ fCnt: 101 }, [{ cmd: 23, ieType: "HoursDataMul", values: [{ channel: 0, time: "2002-07-05T15:00:00Z", value: 345520 }, { channel: 0, time: "2002-07-05T16:00:00Z", value: 345530 }, { channel: 1, time: "2002-07-05T16:00:00Z", value: 7 }] }, { cmd: 96, ieType: "LastEventSeq", status: { offline: true } }]));
+    const oneCh = U(up({ fCnt: 101 }, [{ cmd: 64, ieType: "HoursData", values: [{ time: "2004-11-17T20:00:00Z", value: 7 }, { time: "2004-11-17T21:00:00Z", value: 9 }] }]));
+    check("impulsuri ca în SCADA: fără valoare curentă se ia ultima valoare orară (canalul 0), chiar cu ceasul contorului greșit, cu momentul mesajului", hoursOnly.pulse?.v === 345530 && hoursOnly.pulse.t === hoursOnly.tel.fCnt.t && oneCh.pulse?.v === 9 && mergeDerive(v1, v1._id, hoursOnly, now).doc.s.v === 8612.319);
+    const acc = (o: object) => U({ devEUI: "001a798816011d62", fCnt: 101, object: { CounterVal: 345540, CounterID: 0, DeviceTime: 1793421153000, ...o } });
+    check("impulsuri ca în SCADA: modulele ACC trimit CounterVal (canalul 0); alt canal sau mesaj ignorat nu dă impulsuri", acc({}).pulse?.v === 345540 && acc({ CounterID: 1 }).pulse === null && U({ devEUI: "001a798816011d62", object: { _info: "ignored" } }).pulse === null);
+    const late1 = mergeDerive(v1, v1._id, pm(345500, 101), now);
+    check("protecție: o valoare cu puțin în urmă (ora întreagă, după una curentă) păstrează volumul și impulsurile, dar contorul apare cu citire nouă", !late1.held && late1.doc.s.v === 8612.099 && late1.doc.s.t === pm(345500, 101).pulse!.t && late1.doc.attrs.c_couterPulse === v1.attrs.c_couterPulse && mergeDerive({ ...v1, attrs: { ...v1.attrs, Instalation_Litres: 89 } }, v1._id, pm(345500, 101), now).held === true);
+    check("instalator: Volume_Liters = impulsuri × 10 la fiecare mesaj cu impulsuri, și când volumul total e ținut de protecție", mergeDerive(v1, v1._id, hoursOnly, now).doc.tel.Volume_Liters.v === "3455300" && mergeDerive({ ...v1, attrs: { ...v1.attrs, Instalation_Litres: 89 } }, v1._id, pm(345518, 101), now).doc.tel.Volume_Liters.v === "3455180");
+    const H1 = 3_600_000, floor = Math.floor(hoursOnly.pulse!.t / H1) * H1;
+    check("istoric: ceasul greșit al contorului (2002) se corectează, ca în SCADA: ultima valoare trimisă e a ultimei ore întregi, celelalte la distanța lor", JSON.stringify(hoursOnly.hrs) === JSON.stringify([[floor - H1, 345520], [floor, 345530]]), JSON.stringify(hoursOnly.hrs));
+    const heldC = mergeDerive({ ...v1, attrs: { ...v1.attrs, Instalation_Litres: 89 } }, v1._id, pm(345518, 101), now);
+    const noInstC = mergeDerive({ ...v1, attrs: { ...v1.attrs, Instalation_Litres: null } }, v1._id, pm(345518, 101), now);
+    const dayStart = (t: number) => Math.floor(t / 86_400_000) * 86_400_000;
+    const seeded = (x: typeof v1) => ({ ...x, tel: { ...x.tel, dailyConsumption: { t: dayStart(NOW), v: "0" } } });
+    const used = (attrs: object) => mergeDerive(seeded({ ...v1, attrs: { ...v1.attrs, ...attrs } }), v1._id, pm(345518, 101), now).doc.s.dc;
+    check("consum ca în SCADA: diferența litrilor modulului, și când volumul total e ținut sau lipsesc litrii de instalare", used({}) === 100 && used({ Instalation_Litres: 89 }) === 100 && used({ Instalation_Litres: null }) === 100 && heldC.held === true && noInstC.doc.tel.Volume_Liters.v === "3455180", JSON.stringify([used({}), used({ Instalation_Litres: 89 }), used({ Instalation_Litres: null })]));
+    {
+      const day = Date.UTC(2026, 11, 9); // miercuri
+      const tel: MeterDocIng["tel"] = { weeklyConsumption: { t: Date.UTC(2026, 11, 7), v: "500" }, yearlyConsumption: { t: Date.UTC(2026, 0, 1), v: "9000" } };
+      addConsumption(tel, { t: day + H1, litres: 100 }, { t: day + 5 * H1, litres: 160 });
+      check("consum pe săptămână (de luni, UTC) și pe an, ca în SCADA", tel.weeklyConsumption.v === "560" && tel.yearlyConsumption.v === "9060");
+    }
     const m1 = pm(345518, 101), m2 = { ...m1, fcnt: 102, pulse: { t: m1.pulse!.t - 5000, v: 345000 } };
     check("îmbinare: rămâne contorul de impulsuri cu momentul cel mai nou", mergeMsgs(m1, m2).pulse?.v === 345518 && mergeMsgs(m2, m1).pulse?.v === 345518);
     const T = 1_000_000, was = { Instalation_Litres: 500, ModuleWriteInitial: false };

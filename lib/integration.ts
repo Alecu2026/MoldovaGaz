@@ -175,6 +175,8 @@ export function litresOf(attrs: Record<string, unknown>, pulse: number, name = "
 
 /** Cu cât poate depăși volumul calculat pe cel știut plus impulsurile noi, înainte să fie socotit o greșeală în atributele contorului (100 m³). */
 const MAX_UNEXPLAINED_L = 100_000;
+/** Cu atâtea impulsuri în urmă poate veni un mesaj (valoarea de la ora întreagă, după una curentă) fără să fie o nepotrivire: 10 m³. */
+const LATE_PULSES = 1000;
 
 /** Cât timp rămâne valabilă o cerere de calibrare («Module Calibration»), ca în SCADA: 7 ore. */
 export const CALIBRATION_WAIT_MS = 7 * 3_600_000;
@@ -186,7 +188,7 @@ export type MeterSetting = { _id: string; litres?: number; calibrateAt?: number;
 const BASE_MAX_AGE_MS = 36 * 3_600_000;
 
 /**
- * Consumul zilei și al lunii curente (litri, ora UTC: aceleași chei și aceeași formă ca valorile pe care le calcula SCADA: `t` = începutul perioadei), ținut la fiecare citire nouă:
+ * Consumul zilei, săptămânii (de luni), lunii și anului curent (litri, ora UTC: aceleași chei și aceeași formă ca în SCADA: `t` = începutul perioadei), ținut la fiecare citire nouă:
  * în aceeași perioadă se adună diferența față de citirea anterioară; într-o perioadă nouă se pornește de la citirea anterioară, doar dacă e destul de recentă.
  * Fără punct de plecare de încredere valoarea lipsește (mai bine «—» decât un consum greșit).
  */
@@ -196,7 +198,9 @@ export function addConsumption(tel: MeterDoc["tel"], prev: { t: number; litres: 
   const d = new Date(next.t);
   const periods = [
     ["dailyConsumption", Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())],
+    ["weeklyConsumption", Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - ((d.getUTCDay() + 6) % 7))],
     ["monthlyConsumption", Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)],
+    ["yearlyConsumption", Date.UTC(d.getUTCFullYear(), 0, 1)],
   ] as const;
   for (const [key, start] of periods) {
     const cur = tel[key];
@@ -274,7 +278,7 @@ export function mergeDerive(existing: MeterDocIng | null, id: string, msg: Integ
   // volumul total din contorul de impulsuri (vezi litresOf). Verificat pe date reale.
   // Singur, volumul nu scade și nu sare: la unele contoare atributele nu se potrivesc cu volumul știut (calibrare nefăcută, litri greșiți), iar rezultatul ar strica citirea
   // pentru facturare. Se schimbă așa doar printr-o calibrare sau prin litrii introduși la noi.
-  let held = false;
+  let held = false, behind = false;
   if (pulse) {
     const litres = litresOf(attrs, pulse.v, name);
     const last = existing?.attrs.c_couterPulse;
@@ -282,11 +286,22 @@ export function mergeDerive(existing: MeterDocIng | null, id: string, msg: Integ
     const known = before ? Number(before.v) * 1000 : NaN;
     if (litres !== null && Number.isFinite(known) && !calibration && set?.litres === undefined) {
       const counted = Number.isFinite(prevPulse) ? Math.max(0, pulse.v - prevPulse) * 10 : 0;
-      held = litres < known - 0.5 || litres - known - counted > MAX_UNEXPLAINED_L;
+      // puțin mai puține impulsuri decât data trecută, iar atributele se potrivesc cu volumul știut: volumul rămâne, dar contorul a citit (nu e «fără date»)
+      behind = pulse.v < prevPulse && prevPulse - pulse.v <= LATE_PULSES && Math.abs((litresOf(attrs, prevPulse, name) ?? NaN) - known) <= 0.5;
+      held = !behind && (litres < known - 0.5 || litres - known - counted > MAX_UNEXPLAINED_L);
     }
-    if (litres !== null && !held) {
-      // consumul = impulsurile noi × 10 L: o calibrare sau alți litri de instalare schimbă volumul, dar nu sunt gaz consumat
-      if (before) addConsumption(tel, { t: before.t, litres: Number.isFinite(prevPulse) ? litres - (pulse.v - prevPulse) * 10 : Number(before.v) * 1000 }, { t: pulse.t, litres });
+    // ca în SCADA: litrii numărați de modul (coloana instalatorului) și consumul din diferența lor, și când volumul total nu se poate calcula.
+    // O calibrare sau alți litri de instalare schimbă volumul, dar nu sunt gaz consumat.
+    const seen = existing?.tel.Volume_Liters;
+    const prevModule = seen && (!before || seen.t >= before.t) ? { t: seen.t, litres: Number(seen.v) } : before && Number.isFinite(prevPulse) ? { t: before.t, litres: prevPulse * 10 } : null;
+    if (!behind && !(seen && pulse.t < seen.t)) {
+      addConsumption(tel, prevModule, { t: pulse.t, litres: pulse.v * 10 });
+      tel.Volume_Liters = { t: pulse.t, v: String(pulse.v * 10) };
+    }
+    if (behind && before) {
+      tel.Volume_m3_Total = { t: pulse.t, v: before.v };
+      tel.Volume_m3_Total_ts = { t: pulse.t, v: before.v };
+    } else if (litres !== null && !held) {
       tel.Volume_m3_Total = { t: pulse.t, v: (litres / 1000).toFixed(3) };
       tel.Volume_m3_Total_ts = { t: pulse.t, v: tel.Volume_m3_Total.v }; // activitatea (citirea) se țese după aceeași valoare, ca să nu rămână în urma unei valori vechi
       attrs.c_couterPulse = String(pulse.v);

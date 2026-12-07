@@ -10,7 +10,8 @@ import type { GwHit, IntegrationMsg, Parsed } from "./integration";
  * Reguli (verificate pe datele reale):
  *  - contorul: `devEUI` (nume `deviceName` fără prefixul S / SN, deci se normalizează la `model_serie_an`);
  *  - momentul mesajului: `object.decodeTime` (ca `decodeTime` din SCADA), nu `rxInfo.time` (ceasul antenei poate fi greșit);
- *  - impulsuri (contorul de volum): ultimul cadru CurrentDataMul / CurrentData; volumul total se calculează la aplicare, din atributele contorului
+ *  - impulsuri (contorul de volum), ca în SCADA: cadrul CurrentDataMul / CurrentData; fără el, ULTIMA valoare din HoursDataMul / HoursData (cele mai multe mesaje sunt așa;
+ *    se ia și când ceasul contorului e greșit, cu momentul mesajului); modulele ACC: `object.CounterVal` (canalul 0). Volumul total se calculează la aplicare, din atributele contorului
  *    (volum total [L] = Instalation_Litres + (impulsuri − ModuleInitialValue) × 10), vezi mergeDerive;
  *  - stare: cadrul LastEventSeq (batteryTooLowVoltage, buttonPressed, magnet, offline); baterie și temperatură: cadrul DeviceStatus;
  *  - `ieType` = tipul ULTIMULUI cadru, ca în SCADA.
@@ -130,14 +131,17 @@ export function uplinkToMsg(x: Record<string, unknown>, now: number = Date.now()
   if (typeof obj.decodeTime === "string") put("decodeTime", obj.decodeTime);
 
   let pulse: number | null = null;
-  // valorile pe ore trimise de contor; ora e a CEASULUI contorului, care la unele module e greșit: se primesc doar cele plauzibile (cel mult 14 zile înaintea mesajului, cel mult 1 h după)
-  const hrs: [number, number][] = [];
+  let hourly: number | null = null; // ultima valoare orară din mesaj, în ordinea trimisă
+  const sent: [number | null, number][] = []; // valorile pe ore cu ora CEASULUI contorului
   for (const f of frames) {
     if ((f.ieType === "HoursDataMul" || f.ieType === "HoursData") && Array.isArray(f.values)) {
       for (const e of f.values.slice(0, 200)) {
         if (!isObj(e) || !(e.channel === 0 || e.channel === undefined)) continue;
         const ht = normTs(e.time), n = num(e.value);
-        if (ht !== null && n !== null && n >= 0 && ht <= t + 3_600_000 && ht >= t - 14 * 86_400_000 && hrs.length < 200) hrs.push([ht, n]);
+        if (n !== null && n >= 0 && sent.length < 200) {
+          hourly = n;
+          sent.push([ht, n]);
+        }
       }
       continue;
     }
@@ -155,6 +159,15 @@ export function uplinkToMsg(x: Record<string, unknown>, now: number = Date.now()
       put("temp", num(f.temp));
     }
   }
+  // ceasul multor contoare e greșit (ex. 2002); SCADA îl corectează cu decalajul contorului. Aici: ultima valoare trimisă e a ultimei ore întregi dinaintea mesajului,
+  // deci dacă ceasul e departe de ea, toate orele se mută împreună. Se păstrează cel mult 14 zile înaintea mesajului și cel mult 1 h după.
+  const HOUR = 3_600_000, thisHour = Math.floor(t / HOUR) * HOUR, lastSent = sent.length ? sent[sent.length - 1][0] : null;
+  const shift = lastSent !== null && Math.abs(thisHour - lastSent) > HOUR ? thisHour - lastSent : 0;
+  const hrs: [number, number][] = [];
+  for (const [ht, n] of sent) if (ht !== null && ht + shift <= t + HOUR && ht + shift >= t - 14 * 86_400_000) hrs.push([ht + shift, n]);
+  // modulele ACC (alt decodor): contorul de impulsuri e direct în obiect
+  const acc = frames.length || !(obj.CounterID === undefined || num(obj.CounterID) === 0) ? null : num(obj.CounterVal);
+  pulse ??= hourly ?? (acc !== null && acc >= 0 ? acc : null);
   const last = frames.length ? frames[frames.length - 1].ieType : null;
   if (typeof last === "string") put("ieType", last);
 
