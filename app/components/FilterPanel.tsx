@@ -158,7 +158,7 @@ export function AdvancedFilters({ store, all, filters, patch }: PanelProps) {
         </select>
       </label>
       <label className="field">
-        <span>Grup „Defectate” în SCADA</span>
+        <span>Grup „Defectate”</span>
         <select className="select" value={filters.defect} onChange={(e) => patch({ defect: e.target.value })}>
           <option value="">Toate</option>
           <option value="1">Doar cele din grupul Defectate</option>
@@ -166,11 +166,11 @@ export function AdvancedFilters({ store, all, filters, patch }: PanelProps) {
         </select>
       </label>
       <label className="field">
-        <span>Ultima activitate în SCADA: de la</span>
+        <span>Ultima activitate: de la</span>
         <input className="input" type="datetime-local" value={filters.acFrom} max={filters.acTo || undefined} onChange={(e) => patch({ acFrom: e.target.value })} />
       </label>
       <label className="field">
-        <span>Ultima activitate în SCADA: până la</span>
+        <span>Ultima activitate: până la</span>
         <input className="input" type="datetime-local" value={filters.acTo} min={filters.acFrom || undefined} onChange={(e) => patch({ acTo: e.target.value })} />
       </label>
       <label className="field">

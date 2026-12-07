@@ -78,7 +78,7 @@ export const NO_FILTERS: Filters = {
 export const RANGE_MS: Record<string, number> = { "1h": 3_600_000, "24h": 86_400_000, "7d": 7 * 86_400_000, "30d": 30 * 86_400_000 };
 const FLAG_MASK: Record<string, number> = { alert: ALERT_FLAGS, batt: FLAG.BATT, button: FLAG.BTN, magnet: FLAG.MAG, inactive: FLAG.INACTIVE, active: FLAG.ACTIVE, dup: FLAG.DUP };
 export const FLAG_LABELS: Record<string, string> = {
-  alert: "Alerte (baterie slabă / inactiv)", batt: "Baterie slabă", active: "Marcat activ în SCADA (active = true)", button: "Buton apăsat", magnet: "Magnet detectat", inactive: "Inactiv în SCADA", dup: "Serie repetată", ok: "OK (raport de stare fără probleme)", nostatus: "Fără raport de stare",
+  alert: "Alerte (baterie slabă / inactiv)", batt: "Baterie slabă", active: "Marcat activ (mesaj în ultimele 7 zile)", button: "Buton apăsat", magnet: "Magnet detectat", inactive: "Inactiv", dup: "Serie repetată", ok: "OK (raport de stare fără probleme)", nostatus: "Fără raport de stare",
   act: "Activ (citire în ultimele 24 h)", warn: "Avertizare (1–7 zile fără citire)", crit: "Critic (peste 7 zile fără citire)", noact: "Fără nicio citire",
 };
 /** Treptele de activitate (token → bitul treptei, vezi activityOf). */
@@ -441,9 +441,9 @@ export function describeFilters(f: Filters, nameOf: (id: string) => string = (x)
   if (f.dev) add("dev", `Contor: ${nameOf(f.dev)}`, { dev: "" });
   if (f.flag) add("flag", `Stare: ${join(toList(f.flag).map((x) => FLAG_LABELS[x] ?? x))}`, { flag: "" });
   if (f.billed) add("billed", f.billed === "1" ? "Cu facturare" : "Fără facturare", { billed: "" });
-  if (f.defect) add("defect", f.defect === "1" ? "Doar „Defectate” în SCADA" : "Fără „Defectate” în SCADA", { defect: "" });
+  if (f.defect) add("defect", f.defect === "1" ? "Doar „Defectate”" : "Fără „Defectate”", { defect: "" });
   const when = (a: string, b: string) => `${(a || "…").replace("T", " ")} → ${(b || "…").replace("T", " ")}`;
-  if (f.acFrom || f.acTo) add("ac", `Ultima activitate (SCADA): ${when(f.acFrom, f.acTo)}`, { acFrom: "", acTo: "" });
+  if (f.acFrom || f.acTo) add("ac", `Ultima activitate: ${when(f.acFrom, f.acTo)}`, { acFrom: "", acTo: "" });
   if (f.iaFrom || f.iaTo) add("ia", `Alarmă de inactivitate: ${when(f.iaFrom, f.iaTo)}`, { iaFrom: "", iaTo: "" });
   if (f.iaHas) add("iaHas", f.iaHas === "1" ? "Cu alarmă de inactivitate" : "Fără alarmă de inactivitate", { iaHas: "" });
   for (const [k, label] of [["xsp", "SPID"], ["xcp", "Cont personal"], ["xsn", "Contor SN"], ["xsr", "Adresă"], ["xhs", "Bloc / casă"], ["xap", "Apartament"]] as const) if (f[k].trim()) add(k, `${label}: ${f[k].trim()}`, { [k]: "" });
@@ -454,7 +454,7 @@ export function describeFilters(f: Filters, nameOf: (id: string) => string = (x)
   if (f.ccbFrom || f.ccbTo) add("ccb", `CC&B update: ${f.ccbFrom || "…"} → ${f.ccbTo || "…"}`, { ccbFrom: "", ccbTo: "" });
   if (f.calFrom || f.calTo) add("cal", `Data calibrării: ${f.calFrom || "…"} → ${f.calTo || "…"}`, { calFrom: "", calTo: "" });
   if (f.band) add("band", `Activitate: ${toList(f.band).map((k) => ({ act: "< 24 h", warn: "1–7 zile", crit: "> 7 zile", noact: "fără citire" } as Record<string, string>)[k] ?? k).join(" sau ")}`, { band: "" });
-  if (f.actv) add("actv", f.actv === "1" ? "Activ în SCADA" : "Inactiv în SCADA", { actv: "" });
+  if (f.actv) add("actv", f.actv === "1" ? "Marcat activ" : "Inactiv", { actv: "" });
   if (f.geo) add("geo", f.geo === "1" ? "Cu coordonate GPS" : "Fără coordonate GPS", { geo: "" });
   if (f.fr) add("fr", `Frecvență: ${join(toList(f.fr).map((x) => (Number(x) === 0 ? "necunoscută" : `${(Number(x) / 1000).toFixed(1)} MHz`)))}`, { fr: "" });
   if (f.port) add("port", `Port: ${join(toList(f.port))}`, { port: "" });

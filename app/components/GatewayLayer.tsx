@@ -6,6 +6,8 @@ import { createPortal } from "react-dom";
 import { mercX as worldX, mercY as worldY, worldSize } from "@/lib/geo";
 import MapCard, { IcoTower, type CardMode } from "./MapCard";
 import GwFilterBar, { IcoFunnel, useGwFilter } from "./GwFilterBar";
+import GwAntennaFilter from "./GwAntennaFilter";
+import { ALL_ANTENNAS, inList, listFilterOn, type GwListFilter } from "@/lib/gw-list";
 import { gwGet } from "./gw-fetch";
 import { passes, queryString } from "@/lib/gw-filter";
 import type { DevGateway, GwDetail, GwDevice, GwRow, GwState, GwSummary } from "@/lib/services/gateways";
@@ -103,6 +105,12 @@ export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa
   const [counts, setCounts] = useState<{ key: string; v: Record<string, number> } | null>(null);
   const qs = queryString(gf.q);
   const match = gf.on && counts && counts.key === qs ? counts.v : null;
+  /** filtrul antenelor după datele lor (nume, stare, mesaje, locație); nu se ține minte: la deschidere se văd toate */
+  const [lf, setLf] = useState<GwListFilter>(ALL_ANTENNAS);
+  const setList = (p: Partial<GwListFilter>) => setLf((v) => ({ ...v, ...p }));
+  const lfOn = listFilterOn(lf);
+  /** antenele care trec de ambele filtre */
+  const rows = useMemo(() => (sum?.rows ?? []).filter((g) => (!match || (match[g.id] ?? 0) > 0) && inList(lf, { text: `${g.name} ${g.id}`, state: g.state, heard: !g.silent, hasPos: g.la !== null })), [sum, match, lf]);
   /** pe telefon cardurile stau într-o foaie jos: deschiderea unuia strânge pe celelalte, ca foaia să încapă pe ecran */
   const fold = (m: CardMode) => (m === "open" ? "bar" : m);
   const openFilter = (m: CardMode) => { setFilterMode(m); if (phone && m === "open") { setSelMode(fold); setPanelMode(fold); } };
@@ -158,7 +166,7 @@ export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa
     place();
     map.on("move zoom zoomend resize", place);
     return () => { map.off("move zoom zoomend resize", place); };
-  }, [map, enabled, sum, match]);
+  }, [map, enabled, sum, rows]);
 
   /* antenele care au măcar un contor în filtru */
   useEffect(() => {
@@ -297,20 +305,20 @@ export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa
   if (!enabled) return null;
   // cât timp panoul „contor → antene” e deschis (sus în dreapta), legenda antenelor stă ÎN el, nu pe dedesubt
   const showMeterPanel = !sel && !!meter && !!dev && dev.id === meter.id;
-  const rows = sum ? (match ? sum.rows.filter((g) => (match[g.id] ?? 0) > 0) : sum.rows) : [];
+  const narrowed = !!match || lfOn;
   const inF = (st: GwState) => rows.filter((g) => g.state === st).length;
   const legendEl = sum && legend && !meterId ? (
     <div className="gw-legend" aria-label="Legenda antenelor">
             <button type="button" className="map-x" aria-label="Închide legenda" onClick={onCloseLegend}>×</button>
-            <div className="gw-leg-t">{match ? `Antene în filtru: ${nf.format(rows.filter((g) => g.la !== null).length)} pe hartă din ${nf.format(sum.total)}` : `Antene: ${nf.format(sum.located)} pe hartă din ${nf.format(sum.total)}`}</div>
+            <div className="gw-leg-t">{narrowed ? `Antene în filtru: ${nf.format(rows.filter((g) => g.la !== null).length)} pe hartă din ${nf.format(sum.total)}` : `Antene: ${nf.format(sum.located)} pe hartă din ${nf.format(sum.total)}`}</div>
             {(["on", "slow", "off"] as const).map((s) => (
               <div key={s} className="map-leg-row">
                 <span className={`gw-dot gw-${s}`} aria-hidden="true" />
                 <span>{s === "on" ? "Activă (< 1 h)" : s === "slow" ? "Lentă (< 24 h)" : "Offline (> 24 h)"}</span>
-                <span className="mono">{nf.format(match ? inF(s) : sum[s])}</span>
+                <span className="mono">{nf.format(narrowed ? inF(s) : sum[s])}</span>
               </div>
             ))}
-            {!match && sum.total > sum.located && <div className="cell-sub">{nf.format(sum.total - sum.located)} antene fără poziție validă (0, 0) nu pot fi puse pe hartă.</div>}
+            {!narrowed && sum.total > sum.located && <div className="cell-sub">{nf.format(sum.total - sum.located)} antene fără poziție validă (0, 0) nu pot fi puse pe hartă.</div>}
           </div>
   ) : null;
   const close = () => setSel(null);
@@ -355,8 +363,9 @@ export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa
       {legendEl && (phone || !sideEl ? legendEl : createPortal(legendEl, sideEl))}
 
       {sum && sideEl && !basic && createPortal(
-        <MapCard mode={filterMode} setMode={openFilter} tag="aside" icon={<IcoFunnel />} badge={gf.on} label="Filtru antene (rază și perioadă)" className="gw-panel gw-panel-sm gwf-card"
-          title="Filtru antene" sub={gf.on ? gf.text : "rază și perioadă · toate"}>
+        <MapCard mode={filterMode} setMode={openFilter} tag="aside" icon={<IcoFunnel />} badge={gf.on || lfOn} label="Filtru antene" className="gw-panel gw-panel-sm gwf-card"
+          title="Filtru antene" sub={narrowed ? `${nf.format(rows.length)} din ${nf.format(sum.total)} antene` : gf.on ? gf.text : "toate antenele"}>
+          <GwAntennaFilter f={lf} set={setList} rows={rows} total={sum.total} selected={sel} onPick={(g) => { pickGw(g.id); if (g.devices === 0) focus(g.la, g.lo); }} />
           <GwFilterBar f={gf.f} set={gf.set} reset={gf.reset} on={gf.on} compact />
           <div className="cell-sub gwf-hint" style={{ marginTop: 6, whiteSpace: "normal" }}>
             Se aplică antenelor: care se văd pe hartă, câte contoare au, liniile spre contoare și antenele unui contor. {gf.on && !match ? "Se calculează…" : match ? `${nf.format(rows.length)} din ${nf.format(sum.total)} antene au contoare în filtru.` : ""}

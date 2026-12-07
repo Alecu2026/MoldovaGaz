@@ -43,17 +43,17 @@ const ICONS: Record<string, ReactNode> = {
 type Item = { href: string; label: string; sub: string; title: string };
 const GROUPS: { title: string; items: Item[] }[] = [
   { title: "Contoare", items: [
-    { href: "/", label: "Contoare", sub: "listă, hartă, grafice", title: "Contoarele din SCADA + facturarea, puse împreună (volum, coordonate, stare)" },
+    { href: "/", label: "Contoare", sub: "listă, hartă, grafice", title: "Contoarele + facturarea, puse împreună (volum, coordonate, stare)" },
     { href: "/control", label: "Consum nemăsurat", sub: "suspecte noaptea", title: "Contoare care noaptea nu înregistrează consum deși ziua consumă și temperatura nu scade" },
-    { href: "/instalator", label: "Instalator contoare", sub: "montaj, poză, QR", title: "Ecranul instalatorului, ca în SCADA (ChisinauGaz_Instalator_App): listă de contoare, scanare QR, poză, locație și datele de montaj; se salvează doar la noi" },
+    { href: "/instalator", label: "Instalator contoare", sub: "montaj, poză, QR", title: "Ecranul instalatorului: listă de contoare, scanare QR, poză, locație și datele de montaj; se salvează doar la noi" },
   ] },
   { title: "Antene", items: [
     { href: "/date-antene", label: "Antene", sub: "date și hartă", title: "Datele fiecărei antene (activitate, contoare auzite, semnal, client, instalator) și harta lor, pe o pagină separată" },
-    { href: "/antene", label: "Instalator antene", sub: "montaj, poză, SIM", title: "Ecranul instalatorului de antene, ca în SCADA (Gateways_Lorawan_App): lista antenelor, poză, locație, instalator, număr SIM; se salvează doar la noi" },
+    { href: "/antene", label: "Instalator antene", sub: "montaj, poză, SIM", title: "Ecranul instalatorului de antene: lista antenelor, poză, locație, instalator, număr SIM; se salvează doar la noi" },
   ] },
   { title: "LoRaWAN", items: [
     { href: "/integration", label: "Integrare API", sub: "mesaje primite direct", title: "API-ul prin care primim mesaje direct de la LoRaWAN / antene: stare, ritm, verificare mesaj" },
-    { href: "/module", label: "Module LoRaWAN", sub: "înregistrare ChirpStack", title: "Înregistrarea și activarea modulelor în ChirpStack, ca în SCADA: creare, OTAA / ABP, reînregistrare de urgență, comenzi (doar administratori)" },
+    { href: "/module", label: "Module LoRaWAN", sub: "înregistrare ChirpStack", title: "Înregistrarea și activarea modulelor în ChirpStack: creare, OTAA / ABP, reînregistrare de urgență, comenzi (doar administratori)" },
     { href: "/lorawan", label: "Dispozitive LoRaWAN", sub: "date din lorawandb", title: "Doar datele din lorawandb (primul IP)" },
   ] },
   { title: "Facturare", items: [

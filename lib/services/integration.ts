@@ -1,7 +1,8 @@
 import "server-only";
 import type { Document, ObjectId } from "mongodb";
 import { appendReadingsFor } from "../meter-readings";
-import { mergeDerive, mergeMsgs, parseMessage, type IntegrationMsg, type MeterDocIng } from "../integration";
+import { saveHours, type HourPoint } from "../meter-hours";
+import { SETTINGS_COLLECTION, litresOf, mergeDerive, mergeMsgs, parseMessage, type IntegrationMsg, type MeterDocIng, type MeterSetting } from "../integration";
 import { nameKey, uplinkVia } from "../integration-uplink";
 import { COLLECTIONS, col, getDb } from "../mongo";
 import { trackCounters } from "./counters";
@@ -346,15 +347,28 @@ async function drainOnce(): Promise<number> {
   const existing = new Map<string, MeterDocIng>();
   for await (const x of meters.find({ _id: { $in: [...by.keys()] } as never })) existing.set(String(x._id), x);
 
+  // ce au cerut instalatorii pentru contoarele din pachet (litri de instalare, calibrare)
+  const settingsColl = await col<MeterSetting>(SETTINGS_COLLECTION);
+  const settings = new Map((await settingsColl.find({ _id: { $in: [...by.keys()] } }).toArray()).map((x) => [x._id, x]));
+  const used: { set: MeterSetting; litres: boolean; calibration: boolean }[] = [];
+
   const now = new Date();
   const writes: MeterDocIng[] = [];
   const readings: MeterDocIng[] = [];
+  const hours: { id: string; points: HourPoint[] }[] = [];
   const dead: { id: string; error: string; m: IntegrationMsg; at: number }[] = [];
   let created = 0, updated = 0, unchanged = 0;
   for (const [id, msg] of by) {
     try {
-      const r = mergeDerive(existing.get(id) ?? null, id, msg, now);
+      const set = settings.get(id);
+      const r = mergeDerive(existing.get(id) ?? null, id, msg, now, set);
+      if (set && r.used) used.push({ set, ...r.used });
       readings.push(r.doc);
+      // istoricul pe ore: valorile orare din mesaj + valoarea curentă, în litri
+      const points = [...(msg.hrs ?? []), ...(msg.pulse ? [[msg.pulse.t, msg.pulse.v] as [number, number]] : [])]
+        .filter(([t]) => t >= (r.calibratedAt ?? 0))
+        .map(([t, p]) => [t, litresOf(r.doc.attrs, p, r.doc.tb.name)] as const).filter((x): x is readonly [number, number] => x[1] !== null).map(([t, l]) => [t, l] as HourPoint);
+      if (points.length) hours.push({ id, points });
       if (r.status === "unchanged") { unchanged++; continue; }
       r.doc.ing = now.getTime();
       writes.push(r.doc);
@@ -369,7 +383,15 @@ async function drainOnce(): Promise<number> {
       await meters.bulkWrite(writes.slice(i, i + 500).map((d) => ({ replaceOne: { filter: { _id: d._id }, replacement: d as never, upsert: true } })), { ordered: false });
     }
   }
+  // abia după scrierea contoarelor: ce s-a aplicat iese din coadă (o cerere mai nouă, cu alt `at`, rămâne)
+  const done = used.filter((u) => u.litres || u.calibration);
+  if (done.length) {
+    await settingsColl.bulkWrite(done.map((u) => ({ updateOne: { filter: { _id: u.set._id, at: u.set.at }, update: { $unset: { ...(u.litres ? { litres: "" as const } : {}), ...(u.calibration ? { calibrateAt: "" as const } : {}) } } } })), { ordered: false });
+    await settingsColl.deleteMany({ _id: { $in: done.map((u) => u.set._id) }, litres: { $exists: false }, calibrateAt: { $exists: false } });
+  }
   await appendReadingsFor(await getDb(), readings);
+  // o eroare în istoricul pe ore nu oprește aplicarea mesajelor
+  await saveHours(await getDb(), hours).catch((e: Error) => console.error("[integrare] istoricul pe ore:", e.message));
   if (dead.length) await (await col<Document>(DEAD)).insertMany(dead.map((d) => ({ ...d, createdAt: new Date() })) as never);
   if (writes.length) bumpMeterEpoch();
   // evidența contoarelor care trimit date (pentru pagina /integration): un $inc pe contor, într-o singură scriere în bloc

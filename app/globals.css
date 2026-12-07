@@ -1627,6 +1627,10 @@ button.badge-btn:hover {
 .gwf-nums label { display: inline-flex; align-items: center; gap: 6px; }
 .gwf-nums .input { width: 92px; height: 30px; padding: 0 8px; }
 .gwf-reset { justify-self: start; }
+.gwf-list { min-width: 0; }
+.gwf-list summary { cursor: pointer; font-size: 12.5px; font-weight: 600; }
+.gwf-list .gw-list { max-height: 240px; overflow: auto; padding-right: 4px; }
+.gwf-list .link-btn[aria-current="true"] { font-weight: 700; }
 .gwf-note { margin: 6px 0 0; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: color-mix(in oklab, var(--surface) 94%, var(--accent, #2a78d6)); font-size: 12px; white-space: normal; }
 .gwf-card .gwf { margin-top: 6px; }
 .gwf-pageb { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }

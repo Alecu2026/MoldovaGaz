@@ -4,12 +4,13 @@ import path from "node:path";
 import { getDb, COLLECTIONS } from "../mongo";
 import type { Viewer } from "../access";
 import { allowedIds, meterAllowed } from "./meter-dataset";
-import { ALL_ROWS_MAX, cleanPatch, type InstEdits, type InstallerList, type InstallerRecord, type InstallerRow, type Patch } from "../installer";
+import { CALIBRATION_WAIT_MS, SETTINGS_COLLECTION, type MeterSetting } from "../integration";
+import { ALL_ROWS_MAX, cleanPatch, settingChange, type InstEdits, type InstallerList, type InstallerRecord, type InstallerRow, type Patch } from "../installer";
 import { decodeImage, photoDir, photoPath, processImage, validId } from "../photos";
 
 /**
  * Ecranul instalatorului (vezi lib/installer.ts): datele introduse se salvează în `installer_data` (un document per contor), poza instalatorului ca fișier în
- * `<PHOTO_DIR>/installer/…` (separat de pozele extrase din SCADA, ca extragerea să n-o suprascrie). Nimic nu se scrie în SCADA.
+ * `<PHOTO_DIR>/installer/…` (separat de pozele copiate din SCADA). Litrii de instalare și calibrarea modulului ajung și pe contor, la următorul lui mesaj (vezi settingChange).
  */
 export const DATA_COLLECTION = "installer_data";
 export const PREFS_COLLECTION = "installer_prefs";
@@ -106,7 +107,10 @@ export async function getRecord(id: string): Promise<InstallerRecord | null> {
   const has = async (f: string) => fs.promises.stat(f).then(() => true, () => false);
   const own = await has(installerPhotoPath(id));
   const sc = !own && (await has(photoPath(id)));
-  const b = (k: "Aragaz" | "Cazan" | "Incalzire" | "ModuleWriteInitial") => (d?.[k] !== undefined ? d[k] === true : k !== "ModuleWriteInitial" && (a[k] === true || a[k] === "true"));
+  const b = (k: "Aragaz" | "Cazan" | "Incalzire") => (d?.[k] !== undefined ? d[k] === true : a[k] === true || a[k] === "true");
+  // bifa de calibrare = cererea încă în așteptare (dispare după ce un mesaj a calibrat modulul sau după 7 ore)
+  const pending = await db.collection<MeterSetting>(SETTINGS_COLLECTION).findOne({ _id: id });
+  const calibrating = pending?.calibrateAt !== undefined && Date.now() - pending.calibrateAt <= CALIBRATION_WAIT_MS;
   const loc = d?.locationModule !== undefined ? d.locationModule : a.locationModule === undefined || a.locationModule === null || a.locationModule === "na" ? "" : String(a.locationModule);
   const options = await localityOptions(String(m.s?.br ?? ""));
   return {
@@ -114,7 +118,7 @@ export async function getRecord(id: string): Promise<InstallerRecord | null> {
     ContorNr: d?.ContorNr ?? (a.ContorNr === undefined || a.ContorNr === null ? "" : String(a.ContorNr)),
     Instalation_Litres: d?.Instalation_Litres !== undefined ? d.Instalation_Litres : n(a.Instalation_Litres),
     latitude: d?.latitude !== undefined ? d.latitude : n(a.latitude), longitude: d?.longitude !== undefined ? d.longitude : n(a.longitude),
-    Aragaz: b("Aragaz"), Cazan: b("Cazan"), Incalzire: b("Incalzire"), ModuleWriteInitial: b("ModuleWriteInitial"),
+    Aragaz: b("Aragaz"), Cazan: b("Cazan"), Incalzire: b("Incalzire"), ModuleWriteInitial: calibrating,
     locationModule: loc, options: loc && !options.includes(loc) ? [...options, loc] : options, Comments: d?.Comments ?? "",
     lastActivityTime: n(a.lastActivityTime), hasPhoto: own || sc, photoSource: own ? "installer" : sc ? "scada" : null,
     updatedAt: d?.updatedAt ? d.updatedAt.getTime() : null, by: d?.by ?? null,
@@ -127,8 +131,11 @@ export async function saveFields(id: string, body: unknown, by: string): Promise
   const c = cleanPatch(body);
   if ("error" in c) return { error: c.error, status: 400 };
   const db = await getDb();
-  if (!(await db.collection(COLLECTIONS.meters).findOne({ _id: id } as never, { projection: { _id: 1 } }))) return { error: "Contorul nu există.", status: 404 };
+  const before = await getRecord(id);
+  if (!before) return { error: "Contorul nu există.", status: 404 };
   await db.collection<DataDoc>(DATA_COLLECTION).updateOne({ _id: id }, { $set: { ...c.patch, updatedAt: new Date(), by } }, { upsert: true });
+  const change = settingChange(before, c.patch, Date.now());
+  if (change) await db.collection<MeterSetting>(SETTINGS_COLLECTION).updateOne({ _id: id }, { $set: change.set, ...(change.unset.calibrateAt === "" ? { $unset: change.unset } : {}) }, { upsert: true });
   const record = await getRecord(id);
   return record ? { record } : { error: "Contorul nu există.", status: 404 };
 }

@@ -8,6 +8,8 @@ import { ColumnChart, type Bar } from "./charts/primitives";
 import MapCard, { IcoTower, type CardMode } from "./MapCard";
 import GwFilterBar, { useGwFilter } from "./GwFilterBar";
 import DistanceChart from "./DistanceChart";
+import { GwHeardPosFields } from "./GwAntennaFilter";
+import { ALL_ANTENNAS, inList, type GwListFilter } from "@/lib/gw-list";
 import { gwGet } from "./gw-fetch";
 import { periodText, queryString, radiusActive, periodActive, type GwQuery } from "@/lib/gw-filter";
 
@@ -15,8 +17,8 @@ const AntennasMap = dynamic(() => import("./AntennasMap"), { ssr: false, loading
 
 /**
  * «Antene: date și hartă» — pagină separată: sus tabelul cu datele fiecărei antene (stare, legătura cu contoarele noastre de gaz, contoare auzite, semnal, client,
- * instalator, locație), apoi fișa antenei alese (atribute, mesaje pe zi, contoarele auzite), iar HARTA e dedesubt. Implicit se arată doar antenele care au legătură
- * cu contoarele noastre de gaz (acum sau în ultima lună); restul (demult / niciodată) se aleg din filtru.
+ * instalator, locație), apoi fișa antenei alese (atribute, mesaje pe zi, contoarele auzite), iar HARTA e dedesubt. Implicit se arată TOATE antenele; din filtru
+ * se pot alege cele cu legătură cu contoarele noastre de gaz, cele cu gaz demult / niciodată, după stare, mesaje la noi și locație.
  */
 type Overview = { rows: OverviewRow[]; now: number };
 type More = { record: AntennaRecord | null; detail: GwDetail | null; days: { d: number; n: number }[] };
@@ -51,9 +53,10 @@ export default function AntennaOverview() {
   const [data, setData] = useState<Overview | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [q, setQ] = useState("");
-  const [rel, setRel] = useState<Rel>("ours");
+  const [rel, setRel] = useState<Rel>("all");
   const [state, setState] = useState<"all" | "on" | "slow" | "off">("all");
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 }>({ key: "link", dir: 1 });
+  const [lf, setLf] = useState<GwListFilter>(ALL_ANTENNAS);
   const [size, setSize] = useState(25);
   const [page, setPage] = useState(0);
   const [sel, setSel] = useState<string | null>(null);
@@ -134,11 +137,12 @@ export default function AntennaOverview() {
       if (rel === "ours" ? !ours(r.link) : rel !== "all" && r.link !== rel) return false;
       if (state !== "all" && r.state !== state) return false;
       if (match && !match.has(r.id.toLowerCase())) return false;
+      if (!inList(lf, { text: "", state: r.state, heard: r.msgs > 0, hasPos: hasPos(r) })) return false;
       return !needle || `${r.id} ${r.name} ${r.Client} ${r.NumeInstalator} ${r.Comments} ${r.NrTel_SIM} ${r.ip_address}`.toLowerCase().includes(needle);
     });
     out.sort((a, b) => { const x = sortVal(a, sort.key), y = sortVal(b, sort.key); const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "ro", { numeric: true }); return (c || a.id.localeCompare(b.id)) * sort.dir; });
     return out;
-  }, [all, q, rel, state, sort, match]);
+  }, [all, q, rel, state, lf, sort, match]);
   const lastPage = size ? Math.max(0, Math.ceil(shown.length / size) - 1) : 0;
   const pg = Math.min(page, lastPage);
   const rows = size ? shown.slice(pg * size, (pg + 1) * size) : shown;
@@ -172,7 +176,7 @@ export default function AntennaOverview() {
     <div className="page" style={{ overflow: "auto" }}>
       <Fold id="stats" label="Rezumat antene" title="Rezumat antene" summary={data ? `${nf.format(counts.total)} antene · ${nf.format(counts.ours)} cu contoarele noastre de gaz · ${nf.format(counts.on)} / ${nf.format(counts.slow)} / ${nf.format(counts.off)} active / lente / oprite · ${nf.format(counts.noPos)} fără locație` : "se încarcă…"}>
         <section className="stats auto" aria-label="Rezumat antene">
-        <div className="stat"><div className="k">Antene în total</div><div className="v">{data ? nf.format(counts.total) : "—"}</div><div className="s">din SCADA și din mesajele primite la noi</div></div>
+        <div className="stat"><div className="k">Antene în total</div><div className="v">{data ? nf.format(counts.total) : "—"}</div><div className="s">din evidența noastră și din mesajele primite</div></div>
         <div className="stat"><div className="k">Cu contoarele noastre de gaz</div><div className="v">{data ? nf.format(counts.ours) : "—"}</div><div className="s">au auzit gaz în ultima lună</div></div>
         <div className="stat"><div className="k">Gaz demult / niciodată</div><div className="v">{data ? `${nf.format(counts.older)} / ${nf.format(counts.never)}` : "—"}</div><div className="s">fără legătură cu contoarele noastre acum</div></div>
         <div className="stat"><div className="k">Active / lente / oprite</div><div className="v">{data ? `${nf.format(counts.on)} / ${nf.format(counts.slow)} / ${nf.format(counts.off)}` : "—"}</div><div className="s">după ultima activitate (oră / 24 h)</div></div>
@@ -187,11 +191,12 @@ export default function AntennaOverview() {
       </Fold>
 
       <Fold id="table" card label="Antene" title="Datele fiecărei antene" summary={`${nf.format(shown.length)} antene afișate`}>
-        <p className="cell-sub" style={{ margin: "0 0 8px", whiteSpace: "normal" }}>«Contoare de gaz» arată dacă antena a fost ultima oară cea mai bună receptoare pentru module de gaz (din SCADA, contorul CounterGasModules) sau dacă ne-a trimis contoare prin integrare. Apasă pe o antenă ca să-i vezi fișa pe hartă (dedesubt).</p>
+        <p className="cell-sub" style={{ margin: "0 0 8px", whiteSpace: "normal" }}>«Contoare de gaz» arată dacă antena aude module de gaz: acum (din mesajele primite) sau doar mai demult. Apasă pe o antenă ca să-i vezi fișa pe hartă (dedesubt).</p>
         <div className="toolbar-row2" role="group" aria-label="Filtre" style={{ marginBottom: 8 }}>
           <label className="field"><span>Caută</span><input className="input" type="search" value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }} placeholder="nume, EUI, client, instalator…" /></label>
           <label className="field"><span>Legătura cu gazul</span><select className="select" value={rel} onChange={(e) => { setRel(e.target.value as Rel); setPage(0); }}>{REL.map(([k, l]) => <option key={k} value={k}>{l}{k !== "all" ? ` (${k === "ours" ? counts.ours : counts[k]})` : ` (${counts.total})`}</option>)}</select></label>
           <label className="field"><span>Stare</span><select className="select" value={state} onChange={(e) => { setState(e.target.value as typeof state); setPage(0); }}><option value="all">Toate</option><option value="on">Active</option><option value="slow">Lente</option><option value="off">Oprite</option></select></label>
+          <GwHeardPosFields f={lf} set={(p) => { setLf((v) => ({ ...v, ...p })); setPage(0); }} />
         </div>
         {err && !data && <p className="form-error" role="alert">{err}</p>}
         {!data && !err && <div className="skeleton" style={{ height: 200 }} aria-busy="true" />}
@@ -204,7 +209,7 @@ export default function AntennaOverview() {
                   <tr key={r.id} onClick={() => pick(r.id)} style={{ cursor: "pointer", background: sel === r.id ? "var(--accent-soft)" : undefined }} aria-selected={sel === r.id}>
                     <td><b>{r.name || r.id}</b>{r.created && <span className="badge" style={{ marginLeft: 6 }}>creată la noi</span>}<div className="cell-sub mono">{r.id}</div></td>
                     <td><span className="tbx-dot" style={{ display: "inline-block", width: 10, height: 10, borderRadius: 5, marginRight: 6, background: STATE_COLOR[r.state] }} aria-hidden="true" />{STATE_LABEL[r.state]}<div className="cell-sub">{r.last ? fdtA(r.last) : "fără activitate"}</div></td>
-                    <td><span className={`badge ${linkClass(r.link)}`}>{LINK_LABEL[r.link]}</span>{r.gas !== null && r.gas !== undefined && <div className="cell-sub">{r.gas > 0 ? `${nf.format(r.gas)}× în SCADA${r.gasAt ? `, ultima dată ${day(r.gasAt)}` : ""}` : "0 în SCADA"}</div>}</td>
+                    <td><span className={`badge ${linkClass(r.link)}`}>{LINK_LABEL[r.link]}</span></td>
                     <td className="num">{match ? <>{nf.format(match.get(r.id.toLowerCase()) ?? 0)}<div className="cell-sub">în filtru, din {nf.format(r.devices)}</div></> : <>{nf.format(r.devices)}{r.devices > 0 && <div className="cell-sub">{nf.format(r.primary)} primare · {nf.format(r.exclusive)} doar ea</div>}</>}</td>
                     <td className="num">{r.rssi === null ? "—" : `${r1(r.rssi)} / ${r1(r.snr)}`}</td>
                     <td className="num">{nf.format(r.msgs)}</td>
@@ -248,7 +253,7 @@ export default function AntennaOverview() {
               <MapCard mode={cardMode} setMode={setCardMode} icon={<IcoTower />} label={`Fișa antenei ${cur.name || cur.id}`} className="map-popup ant-card" role="dialog" title={cur.name || cur.id} sub={<span className="mono">{cur.id}</span>}>
           <div className="usr-grid">
             <Fact k="Stare" v={`${STATE_LABEL[cur.state]}${cur.last ? ` · ultima activitate ${fdtA(cur.last)}` : ""}`} />
-            <Fact k="Contoare de gaz" v={`${LINK_LABEL[cur.link]}${cur.gas ? ` · ${nf.format(cur.gas)}× în SCADA${cur.gasAt ? `, ultima dată ${day(cur.gasAt)}` : ""}` : ""}`} />
+            <Fact k="Contoare de gaz" v={LINK_LABEL[cur.link]} />
             <Fact k="Contoare auzite la noi" v={cur.devices ? `${nf.format(cur.devices)} (${nf.format(cur.primary)} primare, ${nf.format(cur.exclusive)} doar ea)` : "niciunul încă"} />
             <Fact k="Semnal mediu (RSSI / SNR)" v={cur.rssi === null ? "—" : `${r1(cur.rssi)} dBm / ${r1(cur.snr)} dB`} />
             <Fact k="Mesaje primite la noi" v={nf.format(cur.msgs)} />

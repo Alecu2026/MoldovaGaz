@@ -9,8 +9,7 @@ import { aggregate, makeCtx, FRESH_EDGES } from "../lib/meter-aggregate";
 import { NO_FILTERS, activeFilters, filtersFromParams, periodStarts, runFilter, sortFromParams, toQuery as mToQuery, type Filters, type Sort } from "../lib/meter-filter";
 import { MeterStore } from "../lib/meter-store";
 import { ALERT_FLAGS, FLAG, PROBLEM_FLAGS, XSTR, activityOf, safeTs, isStatusOk, validCoords, type ColsWire, type DatasetWire, type DeltaWire } from "../lib/meter-shared";
-import { buildDocs, fetchDevices, type Bill, type Dev, TS_KEYS, SERVER_KEYS, CLIENT_KEYS } from "../lib/meter-sync";
-import { assertReadOnly, tbCustomerDevices } from "../lib/thingsboard";
+import { buildDocs, type Bill, type Dev, TS_KEYS, SERVER_KEYS, CLIENT_KEYS } from "../lib/meter-sync";
 import { pack, unpack, type Pts } from "../lib/meter-history";
 import { addressLinks, boundsOf, buildClusters, samePlace, latFromY, lonFromX, mapLinks, mercX, mercY, worldSize } from "../lib/geo";
 import { SourceStore, type SortSpec } from "../lib/source-store";
@@ -22,9 +21,8 @@ import { writeSource } from "../lib/source-sync";
 import * as NA from "../lib/night-analysis";
 import { RESTART_GAP, counterOf, countersOf, lostOf, newStream, observe, summarize } from "../lib/integration-counter";
 import { distanceKm as kmDist } from "../lib/geo";
-import { activity, cleanPatch, parseQr, qrNotInDb, queryInstaller } from "../lib/installer";
+import { activity, cleanPatch, parseQr, qrNotInDb, queryInstaller, settingChange } from "../lib/installer";
 import { decodeImage, photoPath, processImage, validId } from "../lib/photos";
-import { MAX_TRIES, pendingIds } from "../lib/photo-job";
 import { atName, csvCell, fmtDmy, fmtLocal, fmtUtc, latestAt, localToUtc, mergePoints, monthStartAt, radioOf, readingLine, reportBatches } from "../lib/report-readings";
 import { DAY as GDAY, buildStats, dayRange, foldDays, type DayAgg, type GwSum } from "../lib/gateway-stats";
 import { eventToMsg, gatewaysOf, looksLikeEvent, looksLikeUplink, nameKey, uplinkToMsg } from "../lib/integration-uplink";
@@ -37,7 +35,7 @@ import { activityReport, reportBits } from "../lib/meter-activity-report";
 import { MinuteAcc, emptyMinute, incidentsOf } from "../lib/integration-minutes";
 import { RAW_MAX, channelOf, classify, featuresOf, hourStart, trackOf } from "../lib/uplink-track";
 import { euiOf, uplinkVia } from "../lib/integration-uplink";
-import { MAX_BATCH, isStaleFcnt, isStaleUplink, ingestIsNewer, refreshFromScada, mergeDerive, mergeMsgs, normTs, parseMessage, type MeterDocIng } from "../lib/integration";
+import { CALIBRATION_WAIT_MS, MAX_BATCH, isStaleFcnt, isStaleUplink, addConsumption, mergeDerive, mergeMsgs, normTs, parseMessage, type MeterDocIng } from "../lib/integration";
 import { MAX_READINGS, appendReadings, readingOf } from "../lib/meter-readings";
 import { DEFECT_PROFILE, GAS_CUSTOMERS } from "../lib/meter-scope";
 import { antennaIdOk, chirpstackFields, chirpstackText, cleanAntennaPatch, cleanNewAntenna, fdtA, parseAntennaQr, queryAntennas, type AntennaRow } from "../lib/antennas";
@@ -56,10 +54,15 @@ import { ACTIONS as AUDIT_ACTIONS, AUDIT_MODULES, actionSeverity, auditFiltersTo
 import { ANTENNA_SPEC, INSTALLER_SPEC, diffAccess, diffFields, fmtAuditValue, summarizeChanges } from "../lib/audit-diff";
 import { PAGES, PRESETS, allowsMeter, can, canOf, canPage, cleanAccess, firstPath, grantable, sameAccess, scopeKey, viewerFromDoc, type Viewer } from "../lib/access";
 import { DEFAULT_FILTER, KM_EDGES, bandOf, inRadius, parseQuery, passes, periodBounds, periodText, describe, queryActive, queryString, radiusOf, toQuery as gwQuery, type GwFilter } from "../lib/gw-filter";
+import { ALL_ANTENNAS, inList, listFilterOn } from "../lib/gw-list";
+import { completeSeries, historySeries, hourBuckets } from "../lib/meter-hours";
+import { billingUsable, markInactive, meterIdFor, newMeters, rebuildLocal } from "../lib/meter-local";
+import { litresOf } from "../lib/integration";
 import type { Db } from "mongodb";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { TbLatest } from "../lib/thingsboard";
+import type { TbLatest } from "../lib/meter-sync";
+import { assertReadOnly } from "../lib/thingsboard";
 
 let seed = 11;
 const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
@@ -397,17 +400,9 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
   check("sync: fără chei LoRaWAN în documente", !JSON.stringify(docs).match(/APPKEY|NWKSKEY|APPSKEY/i));
 }
 
-/* ───────── 4) DOAR CITIRE față de ThingsBoard și de sursele din LAN ───────── */
+/* ───────── 4) DOAR CITIRE față de sursele din LAN ───────── */
 {
-  const id = "de219e81-9c2d-11ed-9f20-9d903c1d67f8";
-  const ok = (m: string, p: string) => { try { assertReadOnly(m, p); return true; } catch { return false; } };
-  check("read-only: permise doar login, entitiesQuery/find și citirea seriilor",
-    ok("POST", "/api/auth/login") && ok("POST", "/api/entitiesQuery/find") && ok("GET", `/api/plugins/telemetry/DEVICE/${id}/values/timeseries?keys=Volume_m3_Total_ts&agg=NONE`));
-  check("read-only: scrierea de atribute / telemetrie e refuzată", !ok("POST", `/api/plugins/telemetry/DEVICE/${id}/attributes/SERVER_SCOPE`) && !ok("POST", `/api/plugins/telemetry/DEVICE/${id}/timeseries/ANY`) && !ok("POST", `/api/plugins/telemetry/${id}/SERVER_SCOPE`));
-  check("read-only: PUT / DELETE / PATCH refuzate chiar pe căile permise", !ok("PUT", "/api/entitiesQuery/find") && !ok("DELETE", `/api/plugins/telemetry/DEVICE/${id}/values/timeseries?keys=x`) && !ok("PATCH", "/api/auth/login"));
-  check("read-only: dispozitive, clienți, alarme, reguli, utilizatori — refuzate", !ok("POST", "/api/device") && !ok("DELETE", `/api/device/${id}`) && !ok("POST", "/api/customer") && !ok("POST", "/api/alarm") && !ok("POST", "/api/user") && !ok("GET", "/api/device/credentials/x") && !ok("POST", "/api/rpc/oneway/x"));
-  check("read-only: GET pe alte căi refuzat (doar ce e în lista de permise)", !ok("GET", "/api/tenant/devices?pageSize=1") && !ok("GET", `/api/plugins/telemetry/DEVICE/${id}/values/attributes/SERVER_SCOPE`));
-  // codul sursă: nicio altă cale de ieșire către rețea în afară de clientul ThingsBoard și de citirea celor două surse
+  // codul sursă: nicio altă cale de ieșire către rețea în afară de citirea celor două surse și de apelurile din listă
   const walk = (d: string): string[] => readdirSync(d).flatMap((n) => (n === "node_modules" || n === ".next" || n.startsWith(".") ? [] : statSync(join(d, n)).isDirectory() ? walk(join(d, n)) : /\.(ts|tsx)$/.test(n) ? [join(d, n)] : []));
   const files = ["app", "lib", "scripts"].flatMap(walk).filter((f) => !f.endsWith("check-engine.ts"));
   const fetches = files.flatMap((f) => (readFileSync(f, "utf8").match(/\bfetch\(/g) ?? []).map(() => f.replace(/\\/g, "/")));
@@ -415,11 +410,18 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
   check("read-only: fetch() doar în fișierele așteptate", fetches.every((f) => allowedFetch.has(f)), [...new Set(fetches)].join(", "));
   const mutating = files.filter((f) => /method:\s*"(PUT|DELETE|PATCH)"|\.(deleteOne|deleteMany|drop|updateMany|updateOne|insertOne|insertMany|replaceOne|bulkWrite)\(/.test(readFileSync(f, "utf8"))).map((f) => f.replace(/\\/g, "/"));
   // scrieri în baza NOASTRĂ: doar sesiuni / utilizator (login, seed) și colecția `meters` (sincronizare); niciodată în surse
-  const allowedWrites = new Set(["lib/services/oracle.ts", "lib/services/uplinks.ts", "lib/session.ts", "lib/services/account.ts", "lib/services/audit.ts", "scripts/seed-user.ts", "scripts/sync-meters.ts", "scripts/load-history.ts", "lib/source-sync.ts", "lib/meter-readings.ts", "lib/night-job.ts", "lib/services/integration.ts", "lib/services/gateways.ts", "lib/services/counters.ts", "lib/services/kept.ts", "lib/report-job.ts", "lib/services/reports.ts", "lib/photo-job.ts", "lib/services/installer.ts", "lib/services/users.ts", "lib/services/antennas.ts", "lib/antenna-job.ts", "lib/alert-job.ts", "lib/push.ts", "lib/services/lorawan.ts", "app/components/LorawanPanel.tsx", "lib/services/notifications.ts", "app/components/NotificationsPanel.tsx", "app/components/notify-client.ts", "app/components/ReportsPanel.tsx", "app/components/UsersPanel.tsx", "app/components/AntennaApp.tsx", "lib/services/minutes.ts", "lib/services/report-export.ts"]);
-  check("read-only: scrieri în baza de date doar în sesiuni, seed:user, sync-meters, load-history și lib/source-sync", mutating.every((f) => allowedWrites.has(f)), mutating.join(", "));
+  const allowedWrites = new Set(["lib/services/oracle.ts", "lib/services/uplinks.ts", "lib/session.ts", "lib/services/account.ts", "lib/services/audit.ts", "scripts/seed-user.ts", "scripts/sync-meters.ts", "lib/meter-hours.ts", "lib/source-sync.ts", "lib/meter-readings.ts", "lib/night-job.ts", "lib/services/integration.ts", "lib/services/gateways.ts", "lib/services/counters.ts", "lib/services/kept.ts", "lib/report-job.ts", "lib/services/reports.ts", "lib/photo-job.ts", "lib/services/installer.ts", "lib/services/users.ts", "lib/services/antennas.ts", "lib/antenna-job.ts", "lib/alert-job.ts", "lib/push.ts", "lib/services/lorawan.ts", "app/components/LorawanPanel.tsx", "lib/services/notifications.ts", "app/components/NotificationsPanel.tsx", "app/components/notify-client.ts", "app/components/ReportsPanel.tsx", "app/components/UsersPanel.tsx", "app/components/AntennaApp.tsx", "lib/services/minutes.ts", "lib/services/report-export.ts"]);
+  check("read-only: scrieri în baza de date doar în sesiuni, seed:user, sync-meters, lib/source-sync și celelalte din listă", mutating.every((f) => allowedWrites.has(f)), mutating.join(", "));
   const syncSrc = readFileSync("scripts/sync-meters.ts", "utf8");
-  const syncCollections = syncSrc.match(/client\.db\(\)\.collection[^\n]*/g) ?? [];
-  check("read-only: sync-meters scrie doar în colecția `meters` (METERS_COLLECTION)", syncCollections.length >= 1 && syncCollections.every((l) => /METERS_COLLECTION \|\| "meters"/.test(l)), `${syncCollections.length} accesări`);
+  const syncCollections = syncSrc.match(/db\.collection[^\n]*/g) ?? [];
+  check("read-only: sync-meters lucrează doar cu `meters` și (doar citire) cu mesajele păstrate", syncCollections.length === 2 && /METERS_COLLECTION \|\| "meters"/.test(syncCollections[0]) && /INTEGRATION_RAW_COLLECTION \|\| "integration_raw"\)\.aggregate/.test(syncCollections[1]), syncCollections.join(" | "));
+  // SCADA rămâne doar pentru graficul de istoric, strict citire
+  const tbUsers = files.map((f) => f.replace(/\\/g, "/")).filter((x) => /^import (?!type)[^\n]*\/thingsboard"/m.test(readFileSync(x, "utf8"))).sort();
+  check("fără SCADA: singurul care o mai citește e graficul de istoric", tbUsers.join(",") === "app/api/meters/[id]/history/route.ts", tbUsers.join(","));
+  const ro = (m: string, p: string) => { try { assertReadOnly(m, p); return true; } catch { return false; } }, dev = "/api/plugins/telemetry/DEVICE/de219e81-9c2d-11ed-9f20-9d903c1d67f8";
+  check("read-only: spre SCADA doar autentificarea și citirea seriilor de timp; scrierile și alte căi sunt refuzate", ro("POST", "/api/auth/login") && ro("GET", `${dev}/values/timeseries?keys=Volume_m3_Total`) && !ro("POST", `${dev}/timeseries/ANY`) && !ro("DELETE", `${dev}/values/timeseries?keys=x`) && !ro("GET", `${dev}/values/attributes`) && !ro("POST", "/api/entitiesQuery/find") && !ro("GET", "/api/tenant/devices?pageSize=1"));
+  const pm2 = readFileSync("ecosystem.config.js", "utf8");
+  check("fără SCADA: pm2 nu mai pornește procesele de antene și poze din SCADA", !/pull-antennas|pull-photos/.test(pm2) && /pm2 delete "\$NAME-antennas"/.test(readFileSync("deploy/deploy.sh", "utf8")));
 }
 
 /* ───────── 6) hartă: proiecție, grupare în bule, linkuri ───────── */
@@ -570,19 +572,40 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
   const byName = P({ tb: { name: "S2154_00000001_2024", type: "Comrat_Gas_Meter_DP", customerId: "2e2874d0-7c4e-11ed-bc64-85872813a734" }, tel: { Volume_m3_Total: tl("10.5") } });
   const fresh = mergeDerive(null, "11111111-2222-3333-4444-555555555555", byName, new Date(NOW));
   check("integrare: contor nou fără facturare — filiala vine din clientul lui (Comrat 05), volumul și momentul din mesaj", fresh.doc.s.br === "05 · Comrat" && fresh.doc.s.v === 10.5 && fresh.doc.bill === null && fresh.doc.s.t === T);
-  check("integrare: un contor cu data în VIITOR (ceas greșit, ex. 2053) NU mai blochează actualizarea din SCADA", !ingestIsNewer({ ing: 5, s: { t: Date.now() + 27 * 365 * 86_400_000 } }, Date.now()) && ingestIsNewer({ ing: 5, s: { t: Date.now() + 600_000 } }, Date.now() - 1000));
   {
-    const old = { ...d1, ing: 5, tel: { ...d1.tel, Volume_m3_Total: { t: NOW + 1000, v: "9999.000" }, Volume_m3_Total_ts: { t: NOW + 1000, v: "9999.000" } }, attrs: { ...d1.attrs, c_couterPulse: "777" } } as MeterDocIng;
-    const scada = { ...d1, tel: { ...d1.tel, Volume_m3_Total: { t: NOW - 1000, v: "1.000" }, Volume_m3_Total_ts: { t: NOW - 1000, v: "1.000" } }, attrs: { ...d1.attrs, SPID: 8210111590, METCITIRE: "DIST", latitude: 47.1, longitude: 28.5, UPDATED_DATE: "2026-11-29T06:05:00.000Z", c_couterPulse: "1" }, s: { ...d1.s, cl: 1_707_350_400_000 } };
-    const next = refreshFromScada(old, scada, new Date(NOW));
-    check("integrare: la un contor cu citiri directe mai noi, sincronizarea reîmprospătează datele din SCADA (coordonate, SPID / metodă → raport, CC&B, calibrare) fără să dea citirile înapoi; atributele calculate din mesaje și marcajul de integrare rămân; fără schimbări ⇒ nu se scrie",
-      next !== null && next.s.v === 9999 && next.s.la === 47.1 && next.s.lo === 28.5 && next.s.cu === Date.UTC(2026, 10, 29, 6, 5) && next.s.cl === 1_707_350_400_000 && (next.s.fl & FLAG.RPT_INST) !== 0 && (next.s.fl & FLAG.RPT_DIST) !== 0 && next.attrs.c_couterPulse === "777" && next.ing === 5 && refreshFromScada(next, scada, new Date(NOW + 60_000)) === null);
+    const H = 3_600_000, serial = "00186354";
+    const base = { ...d1, ing: 5, s: { ...d1.s, cl: 1_707_350_400_000 }, attrs: { ...d1.attrs, active: true, lastActivityTime: NOW - 8 * 24 * H, UPDATED_DATE: "2025-01-01T00:00:00.000Z" } } as MeterDocIng;
+    const bill = [{ NUM_RADIO: serial, FIL: "05", CITY: "Comrat", ACCT_ID: "NOU-1", UPDATED_DATE: "2026-11-29T06:05:00.000Z" }];
+    const [next] = rebuildLocal([base], bill, new Date(NOW));
+    check("fără SCADA: întreținerea pune facturarea nouă (și «CC&B update» mai nou), marchează inactiv după 7 zile fără mesaje, păstrează citirile, data calibrării și marcajul de integrare",
+      !!next && next.s.v === base.s.v && next.s.t === base.s.t && next.bill?.ACCT_ID === "NOU-1" && next.s.cu === Date.UTC(2026, 10, 29, 6, 5) && (next.s.fl & FLAG.INACTIVE) !== 0 && (next.s.fl & FLAG.ACTIVE) === 0 && next.s.ia === NOW - 24 * H && next.s.cl === 1_707_350_400_000 && next.ing === 5, JSON.stringify(next?.s));
+    check("fără SCADA: fără schimbări nu se scrie nimic; dacă facturarea lipsește, cea de acum rămâne", rebuildLocal([next], bill, new Date(NOW)).length === 0 && rebuildLocal([next], null, new Date(NOW)).length === 0);
+    check("fără SCADA: o facturare goală sau care acoperă sub 80% din contoarele facturate nu e folosită", billingUsable([next], bill) && !billingUsable([next], []) && !billingUsable([next], [{ NUM_RADIO: "00000009" }]));
+    const back = markInactive({ active: false, lastActivityTime: NOW - 3 * 24 * H, inactivityAlarmTime: NOW - 2 * 24 * H }, NOW);
+    check("fără SCADA: între 24 h și 7 zile contorul NU e inactiv (în tabel e galben); cel marcat inactiv la 24 h redevine activ; fără ultima activitate nu se schimbă nimic", markInactive({ active: true, lastActivityTime: NOW - 6 * 24 * H }, NOW).active === true && back.active === true && back.inactivityAlarmTime === undefined && markInactive({ active: true }, NOW).active === true && markInactive({ active: false }, NOW).active === false);
+    const t = (d: number) => NOW - (10 - d) * 24 * H;
+    check("istoric: zilele fără date din arhiva SCADA se completează cu citirile noastre, și la mijloc, și după ultima zi din arhivă", completeSeries([[t(1), 10], [t(2), 11], [t(6), 15]], [[t(3), 12], [t(4), 13], [t(5), 14], [t(7), 16], [t(8), 17]]).map((p) => p[1]).join() === "10,11,12,13,14,15,16,17");
+    const unknown = [{ eui: "AC1F09FFFE001111", name: "S2154_00000777_2026", profile: "P" }, { eui: "ac1f09fffe002222", name: "S2154_00000888_2026", profile: "P" }, { eui: "ac1f09fffe003333", name: "contor-apa", profile: "P" }];
+    const added = newMeters(unknown, [next], [...bill, { NUM_RADIO: "00000777", FIL: "05", CITY: "Comrat", ACCT_ID: "A777", SP_ID: "99" }], new Date(NOW));
+    check("fără SCADA: un contor nou apare din mesaje doar dacă numărul radio e în facturarea de gaz; are filiala, devEUI și un id stabil, fără stare până la primul mesaj", added.length === 1 && added[0]._id === meterIdFor("ac1f09fffe001111") && /^[0-9a-f-]{36}$/.test(added[0]._id) && added[0].s.e === "ac1f09fffe001111" && added[0].s.br === "05 · Comrat" && added[0].bill?.ACCT_ID === "A777" && (added[0].s.fl & (FLAG.ACTIVE | FLAG.INACTIVE)) === 0, JSON.stringify(added.map((d) => d.s)));
+    check("fără SCADA: un contor existent nu se adaugă a doua oară", newMeters([unknown[0]], [next, ...added], [{ NUM_RADIO: "00000777", FIL: "05" }], new Date(NOW)).length === 0);
+  }
+  {
+    const day = Date.UTC(2026, 11, 5), month = Date.UTC(2026, 11, 1), H = 3_600_000;
+    const tel: Record<string, { t: number; v: string }> = { monthlyConsumption: { t: month, v: "500" }, dailyConsumption: { t: day - 24 * H, v: "40" } };
+    addConsumption(tel, { t: day - 2 * H, litres: 10_000 }, { t: day + 3 * H, litres: 10_030 });
+    const first = JSON.stringify([tel.dailyConsumption, tel.monthlyConsumption]);
+    addConsumption(tel, { t: day + 3 * H, litres: 10_030 }, { t: day + 8 * H, litres: 10_050 });
+    const gap: Record<string, { t: number; v: string }> = { dailyConsumption: { t: day - 72 * H, v: "40" } };
+    addConsumption(gap, { t: day - 72 * H, litres: 100 }, { t: day + H, litres: 900 });
+    check("consum din mesaje: în aceeași perioadă se adună diferența; într-o zi nouă pornește de la citirea anterioară; după o pauză lungă nu se inventează o valoare",
+      first === JSON.stringify([{ t: day, v: "30" }, { t: month, v: "530" }]) && tel.dailyConsumption.v === "50" && tel.monthlyConsumption.v === "550" && gap.dailyConsumption === undefined, first);
   }
   {
     const f = readFileSync("lib/meter-filter.ts", "utf8"), cols = readFileSync("app/components/meter-columns.ts", "utf8");
     check("tabel: «Data calibrării» și «CC&B update» se sortează la apăsarea antetului (descrescător, apoi crescător), valorile lipsă rămân la sfârșit", f.includes('case "cal": key = (i) => st.cal[i]') && f.includes('case "ccb": key = (i) => st.ccb[i]') && /col: "cal"[^}]*key: "cal"/.test(cols) && /col: "ccb"[^}]*key: "ccb"/.test(cols));
   }
-  check("integrare: sincronizarea din SCADA nu suprascrie date venite direct, la fel de noi sau mai noi", ingestIsNewer({ ing: 5, s: { t: 2000 } }, 1000) && ingestIsNewer({ ing: 5, s: { t: 2000 } }, 2000) && !ingestIsNewer({ ing: 5, s: { t: 1000 } }, 2000) && !ingestIsNewer({ s: { t: 9000 } }, 1000) && !ingestIsNewer(undefined, 1));
+
 }
 
 /* ───────── 10) integrare: uplink-uri brute de la serverul LoRaWAN (Jooby) ───────── */
@@ -784,8 +807,8 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
   check("uplink: volumul total din impulsuri = valoarea din aplicație pe cele 4 contoare reale (0,28 · 8612,099 · 0,063 · 2209,289 m³)", okAll);
   const ex1 = base("S2154_00076256_2022", "5157149", 13, "001a798816011d62");
   const v1 = mergeDerive(ex1, ex1._id, U(up({ fCnt: 100 }, [{ cmd: 24, ieType: "CurrentDataMul", values: [{ channel: 0, value: 345508 }] }, { cmd: 96, eventSeq: 97, ieType: "LastEventSeq", status: { batteryTooLowVoltage: false, buttonPressed: false, magnet: false, offline: true } }])), new Date(NOW)).doc;
-  const back = mergeDerive(v1, v1._id, U(up({ fCnt: 100 }, [{ cmd: 24, ieType: "CurrentDataMul", values: [{ channel: 0, value: 300000 }] }])), new Date(NOW + 1000));
-  check("uplink: volumul doar crește — un contor de impulsuri mai mic (reluare / eroare) nu dă volumul înapoi", v1.s.v === 8612.099 && back.doc.s.v === 8612.099 && back.doc.tel.Volume_m3_Total.v === "8612.099");
+  const back = mergeDerive(v1, v1._id, U(up({ fCnt: 101 }, [{ cmd: 24, ieType: "CurrentDataMul", values: [{ channel: 0, value: 300000 }] }])), new Date(NOW + 1000));
+  check("uplink: ca în SCADA volumul urmează contorul de impulsuri și în jos (modul repornit / recalibrat), fără consum negativ", v1.s.v === 8612.099 && back.doc.s.v === 8157.019 && back.doc.tel.Volume_m3_Total.v === "8157.019" && (back.doc.s.dc ?? 0) >= 0, JSON.stringify({ v: back.doc.s.v, dc: back.doc.s.dc }));
   const noInst = mergeDerive(mergeDerive(null, "22222222-2222-3333-4444-555555555555", P2({ id: "22222222-2222-3333-4444-555555555555", tb: { name: "S2154_00099999_2022" }, attrs: { devEUI: "001a798816019999" } }), new Date(NOW)).doc, "22222222-2222-3333-4444-555555555555", U(up({ devEUI: "001a798816019999" })), new Date(NOW));
   check("uplink: fără Instalation_Litres volumul total NU se inventează (rămâne necunoscut), restul datelor se aplică", noInst.doc.s.v === null && noInst.doc.s.r === -99 && noInst.doc.s.fc === 36502);
   check("uplink: stare, activ (active = true) și volum ajung în rezumat, ca la sincronizarea din SCADA; Volume_m3_Total_ts merge odată cu volumul, deci «Ultima citire» = momentul mesajului", (v1.s.fl & 16) === 0 && (v1.s.fl & 32) === 32 && (v1.s.fl & 256) === 256 && v1.tel.Volume_m3_Total_ts.v === v1.tel.Volume_m3_Total.v && v1.s.t === v1.tel.Volume_m3_Total_ts.t && v1.s.ty === "LastEventSeq" && v1.s.fc === 100);
@@ -797,58 +820,39 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
   check("fCnt: fCnt mai mic DAR impulsuri mai multe ⇒ contorul e în viață (și-a repornit contorul de cadre): se acceptă, nu se blochează", reset.status === "updated" && reset.doc.s.v === 8612.099 + 4.92 && reset.doc.s.fc === 50, JSON.stringify({ v: reset.doc.s.v, fc: reset.doc.s.fc }));
   const H48 = 48 * 3_600_000;
   check("fCnt: după 48 h fără cadre mai noi un fCnt mai mic nu mai e „vechi” (repornire); înainte de 48 h e", isStaleUplink({ fcnt: 90, pulse: 5, t: 1000 }, { fcnt: 100, t: 0, pulse: 5 }) && !isStaleUplink({ fcnt: 90, pulse: 5, t: H48 + 1 }, { fcnt: 100, t: 0, pulse: 5 }) && !isStaleUplink({ fcnt: 90, pulse: 6, t: 1000 }, { fcnt: 100, t: 0, pulse: 5 }) && isStaleUplink({ fcnt: 90, pulse: null, t: 1000 }, { fcnt: 100, t: 0, pulse: 5 }));
+  // calibrarea modulului, ca în SCADA
+  {
+    const pm = (value: number, fCnt: number) => U(up({ fCnt }, [{ cmd: 24, ieType: "CurrentDataMul", values: [{ channel: 0, value }] }]));
+    const at = NOW + 60_000, now = new Date(at);
+    const cal = mergeDerive(v1, v1._id, pm(345518, 101), now, { _id: v1._id, litres: 2000, calibrateAt: at - 3_600_000, at });
+    check("calibrare: impulsurile mesajului devin ModuleInitialValue, volumul = litrii de pe cadran, «Data calibrării» = momentul mesajului, cererea se consumă", cal.doc.s.v === 2 && cal.doc.attrs.ModuleInitialValue === 345518 && cal.doc.attrs.Instalation_Litres === 2000 && cal.doc.s.il === 2000 && cal.doc.s.cl === cal.doc.tel.Volume_m3_Total.t && cal.used?.calibration === true && cal.used.litres === true && cal.calibratedAt === cal.doc.s.cl, JSON.stringify({ v: cal.doc.s.v, cl: cal.doc.s.cl, a: cal.doc.attrs.ModuleInitialValue, u: cal.used }));
+    const nxt = mergeDerive(cal.doc, v1._id, pm(345528, 102), new Date(at + 1000));
+    check("calibrare: următorul mesaj numără de la noua valoare de pornire și o păstrează", nxt.doc.s.v === 2.1 && nxt.doc.s.cl === cal.doc.s.cl && nxt.used === undefined, JSON.stringify({ v: nxt.doc.s.v, cl: nxt.doc.s.cl }));
+    const late = mergeDerive(v1, v1._id, pm(345518, 101), now, { _id: v1._id, calibrateAt: at - CALIBRATION_WAIT_MS - 1, at });
+    check("calibrare: cererea mai veche de 7 ore expiră (ModuleInitialValue rămâne)", late.doc.attrs.ModuleInitialValue === v1.attrs.ModuleInitialValue && late.used?.calibration === true && late.calibratedAt === undefined && late.doc.s.v === 8612.199);
+    const wait = mergeDerive(v1, v1._id, { ...pm(345518, 101), pulse: null }, now, { _id: v1._id, calibrateAt: at, at });
+    check("calibrare: un mesaj fără contor de impulsuri nu o consumă", wait.used?.calibration === false && wait.doc.attrs.ModuleInitialValue === v1.attrs.ModuleInitialValue);
+    const dayOf = { ...v1, tel: { ...v1.tel, dailyConsumption: { t: Date.UTC(new Date(NOW).getUTCFullYear(), new Date(NOW).getUTCMonth(), new Date(NOW).getUTCDate()), v: "30" } } };
+    const cons = mergeDerive(dayOf, v1._id, pm(345518, 101), new Date(NOW + 1000), { _id: v1._id, litres: 99_000_000, at: NOW });
+    check("calibrare: alți litri de instalare schimbă volumul, dar consumul zilei crește doar cu impulsurile noi (10 × 10 L)", cons.doc.s.dc === 130, JSON.stringify({ dc: cons.doc.s.dc, v: cons.doc.s.v }));
+    const m1 = pm(345518, 101), m2 = { ...m1, fcnt: 102, pulse: { t: m1.pulse!.t - 5000, v: 345000 } };
+    check("îmbinare: rămâne contorul de impulsuri cu momentul cel mai nou", mergeMsgs(m1, m2).pulse?.v === 345518 && mergeMsgs(m2, m1).pulse?.v === 345518);
+    const T = 1_000_000, was = { Instalation_Litres: 500, ModuleWriteInitial: false };
+    check("instalator: pe contor ajung litrii schimbați și cererea de calibrare; o salvare fără schimbări nu trimite nimic; debifarea anulează", settingChange(was, { Instalation_Litres: 500, ModuleWriteInitial: false }, T) === null && settingChange(was, { Instalation_Litres: null }, T) === null && settingChange(was, { Instalation_Litres: 700 }, T)?.set.litres === 700 && settingChange(was, { Instalation_Litres: 500, ModuleWriteInitial: true }, T)?.set.litres === 500 && settingChange(was, { ModuleWriteInitial: true }, T)?.set.calibrateAt === T && settingChange({ ...was, ModuleWriteInitial: true }, { Instalation_Litres: 500, ModuleWriteInitial: true }, T) === null && settingChange({ ...was, ModuleWriteInitial: true }, { ModuleWriteInitial: false }, T)?.unset.calibrateAt === "");
+  }
   const a1 = U(up({ fCnt: 200 })), b1 = U(up({ fCnt: 150 }));
   check("fCnt: la îmbinarea a două mesaje ale aceluiași contor, cel cu fCnt mai mic sosit mai târziu se ignoră", mergeMsgs(a1, b1).fcnt === 200 && mergeMsgs(b1, a1).fcnt === 200);
 }
 
-/* ───────── 7) lista din SCADA (cei 10 clienți) și paginile pe sursă: lorawandb și getmgdb separat ───────── */
+/* ───────── 7) filiala după client și paginile pe sursă: lorawandb și getmgdb separat ───────── */
 const section7 = (async () => {
-  // lista contoarelor din SCADA: cu un fetch SIMULAT (niciun apel real în rețea) — pagini, câmpuri păstrate, excluderi, citire doar
-  const realFetch = globalThis.fetch;
-  const calls: string[] = [];
-  process.env.TB_USER = "t"; process.env.TB_PASS = "t"; process.env.TB_URL = "https://scada.test"; process.env.TB_PAUSE_MS = "0";
-  const mk = (i: number, type: string, cust: string) => ({ id: { entityType: "DEVICE", id: `dev-${cust.slice(0, 4)}-${i}` }, name: `S2154_${String(i).padStart(8, "0")}_2022`, type, label: i === 0 ? "  eticheta  " : null, createdTime: 1_700_000_000_000 + i, customerId: { id: cust },
-    tenantId: { id: "ten" }, deviceProfileId: { id: "prof" }, deviceData: { transportConfiguration: { APPKEY: "SECRET-APPKEY", NWKSKEY: "SECRET-NWK" } }, secretToken: "SECRET-TOKEN" });
-  const world = new Map<string, ReturnType<typeof mk>[]>(GAS_CUSTOMERS.map((c, k) => [c.id, [...Array.from({ length: 5 + k }, (_, i) => mk(i, "Comrat_Gas_Meter_DP", c.id)), mk(900, "Defectate_Jooby_Gaz", c.id), mk(901, "Defectate_Partener_ACC", c.id)]]));
-  world.get(GAS_CUSTOMERS[0].id)!.push(mk(0, "Comrat_Gas_Meter_DP", GAS_CUSTOMERS[0].id)); // același dispozitiv apare de două ori: se păstrează o singură dată
-  let breakTotal = false;
-  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    const u = String(url), method = init?.method ?? "GET";
-    calls.push(`${method} ${u.replace("https://scada.test", "")}`);
-    if (u.endsWith("/api/auth/login")) return Response.json({ token: "x.eyJleHAiOjk5OTk5OTk5OTl9.y" });
-    const m = /\/api\/customer\/([0-9a-f-]{36})\/devices\?pageSize=(\d+)&page=(\d+)/.exec(u);
-    if (m) {
-      const all = world.get(m[1]) ?? [], size = Number(m[2]), page = Number(m[3]);
-      return Response.json({ data: all.slice(page * size, (page + 1) * size), totalPages: Math.ceil(all.length / size), totalElements: breakTotal ? all.length + 3 : all.length, hasNext: (page + 1) * size < all.length });
-    }
-    throw new Error("cerere neașteptată în test: " + method + " " + u);
-  }) as typeof fetch;
-  try {
-    const one = await tbCustomerDevices(GAS_CUSTOMERS[1].id, { pageSize: 4 });
-    check("scada: lista unui client vine pe pagini (pageSize 4) și e completă", one.devices.length === one.total && one.total === 5 + 1 + 2 && calls.filter((c) => c.includes(GAS_CUSTOMERS[1].id)).length === 2);
-    check("scada: din fiecare dispozitiv rămân doar câmpurile de identificare (fără deviceData / chei / token)", !JSON.stringify(one.devices).match(/SECRET|APPKEY|NWKSKEY|deviceData|transportConfiguration|secretToken/) && Object.keys(one.devices[0]).sort().join() === "createdTime,customerId,id,label,name,type" && one.devices[0].label === "eticheta");
-    calls.length = 0;
-    const lst = await fetchDevices();
-    const expectKept = [...world.values()].reduce((a, l) => a + l.length, 0) - 1; // −1: duplicatul
-    check("scada: lista finală = cei 10 clienți, CU Defectate_* și fără dubluri", lst.devices.length === expectKept && lst.devices.some((d) => DEFECT_PROFILE.test(d.type)) && new Set(lst.devices.map((d) => d.id.id)).size === lst.devices.length && lst.perCustomer.length === 10, `${lst.devices.length} contoare`);
-    check("scada: pe fiecare client se raportează total și păstrate", lst.perCustomer.every((p) => p.total >= p.kept && p.total - p.kept <= 1) && lst.perCustomer[0].total === 5 + 2 + 1);
-    check("scada: se cheamă doar adrese permise (login + lista clienților); nicio scriere", calls.every((c) => c === "POST /api/auth/login" || /^GET \/api\/customer\/[0-9a-f-]{36}\/devices\?pageSize=1000&page=\d+$/.test(c)) && calls.filter((c) => c.startsWith("GET")).length === 10, `${calls.length} cereri`);
-    breakTotal = true;
-    let stopped = false;
-    try { await fetchDevices(); } catch (e) { stopped = /opresc/.test((e as Error).message); }
-    check("scada: dacă lista primită nu e completă (total ≠ primite) ⇒ se oprește, nu construiește o listă parțială", stopped);
-    breakTotal = false;
-    const okGet = (p: string) => { try { assertReadOnly("GET", p); return true; } catch { return false; } };
-    const cid = GAS_CUSTOMERS[0].id;
-    check("read-only: citirea listei unui client e permisă, dar nu și alte apeluri pe client", okGet(`/api/customer/${cid}/devices?pageSize=1000&page=0`) && !okGet(`/api/customer/${cid}`) && !okGet(`/api/customer/${cid}/devices?pageSize=1000&page=0&x=1`) && !okGet("/api/customers?pageSize=10&page=0") && !(() => { try { assertReadOnly("POST", `/api/customer/${cid}/devices?pageSize=1000&page=0`); return true; } catch { return false; } })() && !(() => { try { assertReadOnly("DELETE", `/api/customer/${cid}/devices?pageSize=1000&page=0`); return true; } catch { return false; } })());
-    check("scope: cei 10 clienți au filiale distincte, toate cunoscute (01…36)", GAS_CUSTOMERS.length === 10 && new Set(GAS_CUSTOMERS.map((c) => c.fil)).size === 10 && GAS_CUSTOMERS.every((c) => /^(01|05|10|11|20|27|31|33|35|36)$/.test(c.fil)) && !DEFECT_PROFILE.test("Comrat_Gas_Meter_DP") && DEFECT_PROFILE.test("Defectate_Jooby_Gaz"));
+  check("scope: cei 10 clienți au filiale distincte, toate cunoscute (01…36)", GAS_CUSTOMERS.length === 10 && new Set(GAS_CUSTOMERS.map((c) => c.fil)).size === 10 && GAS_CUSTOMERS.every((c) => /^(01|05|10|11|20|27|31|33|35|36)$/.test(c.fil)) && !DEFECT_PROFILE.test("Comrat_Gas_Meter_DP") && DEFECT_PROFILE.test("Defectate_Jooby_Gaz"));
+  {
     // filiala vine din clientul dispozitivului (și fără facturare)
     const dv = (id: string, cust: string): Dev => ({ id: { id }, name: "S2154_00000777_2024", type: "Comrat_Gas_Meter_DP", createdTime: 1, customerId: { id: cust } });
     const built = buildDocs([dv("z1", GAS_CUSTOMERS[0].id), dv("z2", GAS_CUSTOMERS[1].id), dv("z3", "client-necunoscut")], [], new Map(), new Date());
     const br = new Map(built.docs.map((d) => [d._id, d.s.br]));
     check("sync: filiala fără facturare = filiala clientului din SCADA (Comrat 05, Orhei 20); client necunoscut = nedeterminată", br.get("z1") === "05 · Comrat" && br.get("z2") === "20 · Orhei" && br.get("z3") === "Nedeterminată");
-  } finally {
-    globalThis.fetch = realFetch;
   }
 
   const SIDS = [{ id: "d1", name: "S2154_00070948_2022" }, { id: "d2", name: "S2154_00070948_2023" }, { id: "d3", name: "SN2160_00000012_2024" }, { id: "d4", name: "Contor vechi 7" }];
@@ -993,7 +997,7 @@ const section7 = (async () => {
   const dbCalls = syncSrc.match(/db\.collection(?:<[^>]*>)?\([^)]*\)+/g) ?? [];
   check("scriere surse: codul accesează baza doar prin sourceCollection(...)", dbCalls.length >= 1 && dbCalls.every((c) => /sourceCollection\(source\)/.test(c)), `${dbCalls.length} accesări`);
   const metersSync = readFileSync("scripts/sync-meters.ts", "utf8");
-  check("scriere surse: sync-meters le scrie înainte de ThingsBoard și nu în modul --dry / --limit", metersSync.indexOf("writeSources(") > 0 && metersSync.indexOf("writeSources(") < metersSync.indexOf("fetchLatest(") && /!dry && !limit/.test(metersSync));
+  check("scriere surse: sync-meters le scrie înaintea contoarelor, nu în modul --dry, și nu depinde de SCADA", metersSync.indexOf("writeSources(") > 0 && metersSync.indexOf("writeSources(") < metersSync.indexOf("rebuildLocal(docs") && /!dry && billing && lorawan/.test(metersSync) && !/thingsboard|fetchDevices|TB_/.test(metersSync));
 })();
 
 /* ───────── 8) consum nemăsurat: nopți, istoric propriu de citiri ───────── */
@@ -1045,8 +1049,6 @@ const section8 = (async () => {
   // pozele contoarelor
   {
     const id = "de219e81-9c2d-11ed-9f20-9d903c1d67f8";
-    const okGet = (p: string) => { try { assertReadOnly("GET", p); return true; } catch { return false; } };
-    check("poze: se poate citi DOAR atributul image al unui dispozitiv (nu alte atribute, nu scrieri)", okGet(`/api/plugins/telemetry/DEVICE/${id}/values/attributes?keys=image`) && !okGet(`/api/plugins/telemetry/DEVICE/${id}/values/attributes?keys=image,devEUI`) && !okGet(`/api/plugins/telemetry/DEVICE/${id}/values/attributes?keys=APPKEY`) && !okGet(`/api/plugins/telemetry/DEVICE/${id}/values/attributes`) && !(() => { try { assertReadOnly("POST", `/api/plugins/telemetry/DEVICE/${id}/values/attributes?keys=image`); return true; } catch { return false; } })());
     check("poze: id-ul din calea fișierului e strict un UUID (fără ../ sau separatori)", validId(id) && !validId("../etc/passwd") && !validId(id + "/x") && !validId("") && !validId(id.toUpperCase()) && photoPath(id, false, "/p").split("\\").join("/") === `/p/de/${id}.jpg` && photoPath(id, true, "/p").split("\\").join("/") === `/p/de/${id}_t.jpg` && (() => { try { photoPath("../x"); return false; } catch { return true; } })());
     const sharpMod = (await import("sharp")).default;
     const raw = await sharpMod({ create: { width: 3000, height: 2000, channels: 3, background: { r: 200, g: 120, b: 40 } } }).withMetadata({ orientation: 6 }).jpeg({ quality: 95 }).toBuffer();
@@ -1056,10 +1058,6 @@ const section8 = (async () => {
     const pr = await processImage(raw, 1000);
     const m = await sharpMod(pr.full).metadata(), tm = await sharpMod(pr.thumb).metadata();
     check("poze: micșorată la cel mult 1000 px pe latura lungă, orientarea din EXIF aplicată (portret), fără metadate (fără locație), miniatură 240 px, mult mai mică decât originalul", pr.w === m.width && pr.h === m.height && Math.max(m.width ?? 0, m.height ?? 0) === 1000 && (m.height ?? 0) > (m.width ?? 0) && !m.exif && !m.orientation && Math.max(tm.width ?? 0, tm.height ?? 0) === 240 && pr.full.length < raw.length && pr.thumb.length < pr.full.length);
-    const NOW = 1_800_000_000_000, D = 86_400_000;
-    const st = new Map([["ok", { st: "ok" as const, at: new Date(NOW - 99 * D), mx: 1600 }], ["ok-small", { st: "ok" as const, at: new Date(NOW - 5 * D), mx: 1000 }], ["ok-old", { st: "ok" as const, at: new Date(NOW - 5 * D) }], ["none-new", { st: "none" as const, at: new Date(NOW - 2 * D) }], ["none-old", { st: "none" as const, at: new Date(NOW - 8 * D) }], ["err-new", { st: "err" as const, at: new Date(NOW - 60_000), n: 1 }], ["err-old", { st: "err" as const, at: new Date(NOW - 3_600_000), n: 2 }], ["err-max", { st: "err" as const, at: new Date(NOW - 3_600_000), n: MAX_TRIES }]]);
-    const all = ["new", "ok", "ok-small", "ok-old", "none-new", "none-old", "err-new", "err-old", "err-max"];
-    check("poze: se reiau doar contoarele fără stare, cele păstrate la o rezoluție mai mică decât cea cerută, cele fără poză de peste 7 zile și cele cu eroare mai veche de 10 min (sub 5 încercări); --refresh le ia pe toate", pendingIds(all, st, NOW, false, 1600).join() === "new,ok-small,ok-old,none-old,err-old" && pendingIds(all, st, NOW, false, 1000).join() === "new,ok-old,none-old,err-old" && pendingIds(all, st, NOW, true, 1600).length === all.length);
   }
   // ecranul instalatorului (dashboardul ChisinauGaz_Instalator_App din SCADA, datele se salvează doar la noi)
   {
@@ -1311,8 +1309,6 @@ const sectionNotify = (async () => {
   check("antene: căutare în id, nume, comentarii, client, SIM, IP, instalator (fără diferență între litere)", ids(queryAntennas(rows, "rezina", "id", "asc")) === "aaaa" && ids(queryAntennas(rows, "oleg", "id", "asc")) === "bbbb" && ids(queryAntennas(rows, "172.17", "id", "asc")) === "cccc" && ids(queryAntennas(rows, "SERGIO", "id", "asc")) === "aaaa" && ids(queryAntennas(rows, "zzz", "id", "asc")) === "" && ids(queryAntennas(rows, "  ", "id", "desc")) === "cccc,bbbb,aaaa");
   check("antene: sortare după ultima activitate / mesaje, lipsurile la sfârșit în ambele sensuri", ids(queryAntennas(rows, "", "lastActivityTime", "desc")) === "aaaa,cccc,bbbb" && ids(queryAntennas(rows, "", "lastActivityTime", "asc")) === "cccc,aaaa,bbbb" && ids(queryAntennas(rows, "", "CounterMessages", "desc")) === "bbbb,aaaa,cccc" && ids(queryAntennas(rows, "", "Comments", "asc")) === "aaaa,bbbb,cccc");
   check("antene: data ca în tabelul din SCADA (ziua și luna fără zero în față)", fdtA(new Date(2026, 3, 15, 7, 48, 48).getTime()) === "15/4/2026 07:48:48" && fdtA(new Date(2026, 10, 24, 18, 16, 30).getTime()) === "24/11/2026 18:16:30" && fdtA(null) === "" && fdtA(0) === "");
-  const tryRO = (m: string, p: string) => { try { assertReadOnly(m, p); return true; } catch { return false; } };
-  check("antene: din SCADA se citește doar lista dispozitivelor de tip gatewayType(1), nimic altceva nou", tryRO("GET", "/api/tenant/devices?type=gatewayType&pageSize=100&page=0") && tryRO("GET", "/api/tenant/devices?type=gatewayType1&pageSize=100&page=2") && !tryRO("GET", "/api/tenant/devices?type=Other&pageSize=100&page=0") && !tryRO("POST", "/api/tenant/devices?type=gatewayType&pageSize=100&page=0") && !tryRO("DELETE", "/api/tenant/devices?type=gatewayType&pageSize=100&page=0"));
 }
 
 // ───── lista instalatorului în browser: căutare / sortare locale
@@ -1533,6 +1529,28 @@ async function sectionI18n(): Promise<void> {
   check("traducere: fiecare atribut și serie de telemetrie din SCADA (și atributele calculate) are denumire în engleză și rusă", noAttr.length === 0, noAttr.join(", "));
   check("autentificare: un cookie expirat nu mai face buclă «/» ↔ «/login»: proxy-ul nu redirecționează de pe /login după simpla prezență a cookie-ului; pagina de login trimite mai departe doar sesiunile VALIDE", !readFileSync("proxy.ts", "utf8").includes("hasSession && pathname ===") && readFileSync("app/(auth)/login/page.tsx", "utf8").includes('if (await getCurrentUser()) redirect("/")'));
   check("traducere: textele din meniu, autentificare și Contoare au traducere în ambele limbi", ["Contoare", "Rapoarte", "Autentificare", "Parolă", "Ultima citire", "Data calibrării", "Raport Activitate", "Ieșire", "Se încarcă lista…"].every((s) => tr(s) !== null && te(s) !== null));
+}
+
+{
+  const a = { text: "M4_Comrat_Gaz ac1f09fffe0abc12", state: "off" as const, heard: false, hasPos: false }, f = (p: object) => inList({ ...ALL_ANTENNAS, ...p }, a);
+  check("filtrul antenelor: implicit se văd TOATE (și fără mesaje / fără locație); caută după nume sau EUI, stare, mesaje la noi, locație", !listFilterOn(ALL_ANTENNAS) && f({}) && f({ q: " comrat " }) && f({ q: "0ABC12" }) && !f({ q: "cahul" }) && f({ state: "off" }) && !f({ state: "on" }) && f({ heard: "no" }) && !f({ heard: "yes" }) && f({ pos: "no" }) && !f({ pos: "yes" }) && listFilterOn({ ...ALL_ANTENNAS, pos: "no" })
+    && readFileSync("app/components/AntennaOverview.tsx", "utf8").includes('useState<Rel>("all")'));
+}
+
+{
+  const now = Date.UTC(2026, 11, 7, 10, 45), iso = (t: number) => new Date(t).toISOString(), H = 3_600_000;
+  const up = uplinkToMsg({ devEUI: "ac1f09fffe0abc12", fCnt: 5, objectJSON: JSON.stringify({ decodeTime: iso(now), decoded: [{ ieType: "HoursDataMul", values: [{ channel: 0, time: iso(now - 3 * H), value: 100 }, { channel: 0, time: "2001-01-19T00:00:00Z", value: 90 }, { channel: 1, time: iso(now - 2 * H), value: 7 }, { channel: 0, time: iso(now - 2 * H), value: 102 }] }, { ieType: "CurrentData", value: 105 }] }) }, now);
+  const m = up.ok ? up.msg : null;
+  check("istoric: valorile pe ore din mesaj se citesc (doar canalul 0 și cu ora plauzibilă; ceasul greșit al contorului, ex. 2001, se ignoră), valoarea curentă rămâne; la îmbinarea mesajelor nu se pierd", m?.hrs?.length === 2 && m.hrs[0][1] === 100 && m.hrs[1][1] === 102 && m.pulse?.v === 105 && mergeMsgs(m, { ...m, fcnt: 4, pulse: null }).hrs?.length === 4, JSON.stringify(m?.hrs));
+  check("istoric: litrii din impulsuri = Instalation_Litres + (impulsuri − ModuleInitialValue) × 10, ca în SCADA; fără Instalation_Litres sau cu rezultat negativ nu se calculează; la cele două contoare din Orhei litrii de instalare × 10", litresOf({ Instalation_Litres: "5000", ModuleInitialValue: "100" }, 105) === 5050 && litresOf({ ModuleInitialValue: "100" }, 105) === null && litresOf({ Instalation_Litres: "5000", ModuleInitialValue: "200" }, 105) === 4050 && litresOf({ Instalation_Litres: "5", ModuleInitialValue: "200" }, 105) === null && litresOf({ Instalation_Litres: "8913088", ModuleInitialValue: "646370" }, 678270, "S4154_00316107_2025") === 89449880 && litresOf({ Instalation_Litres: "8279520", ModuleInitialValue: "90" }, 1776970, "S4154_00315947_2025") === 100564000);
+  const b = hourBuckets("m1", [[Date.UTC(2026, 11, 1, 10, 45), 5000], [Date.UTC(2026, 11, 1, 11, 0), 4990], [Date.UTC(2026, 10, 30, 23, 30), 4000]]);
+  check("istoric pe ore: un document pe contor și lună; valoarea de la 10:45 se pune la 11:00, într-o oră rămâne cea mai mare; 30.11 23:30 trece în decembrie ora 0", b.length === 1 && b[0]._id === "m1|202612" && b[0].p["11"] === 5000 && b[0].p["0"] === 4000, JSON.stringify(b));
+  const t = (h: number) => Date.UTC(2026, 11, 5) + h * H;
+  const merged = completeSeries([[t(0), 10], [t(4), 14]], [[t(0.2), 10.1], [t(2), 12], [t(3), 20], [t(6), 16], [t(7), 15], [t(8), 18]]);
+  check("istoric: citirile noastre completează SCADA: nu dublează orele, nu intră între vecini valori nepotrivite (consum fals), după sfârșitul SCADA se adaugă doar valori crescătoare; fără SCADA rămân ale noastre", JSON.stringify(merged.map((p) => p[1])) === "[10,12,14,16,18]" && completeSeries([], [[t(1), 5], [t(2), 4], [t(3), 6]]).length === 2 && completeSeries([], [[t(1), 500], [t(2), 1], [t(3), 2]]).length === 3, JSON.stringify(merged.map((p) => p[1])));
+  check("istoric: o scădere care se menține după sfârșitul arhivei (recalibrare) rămâne în grafic; una izolată nu", JSON.stringify(completeSeries([[t(0), 100]], [[t(2), 5], [t(3), 6], [t(4), 7]]).map((p) => p[1])) === "[100,5,6,7]" && JSON.stringify(completeSeries([[t(0), 100]], [[t(2), 5], [t(3), 101]]).map((p) => p[1])) === "[100,101]");
+  const hs = (s: [number, number][]) => historySeries(s, [[t(0), 10]], [[t(2), 12]], [[t(5), 15], [t(7), 17]]).map((p) => p[1]);
+  check("istoric: SCADA e baza și se completează cu datele noastre (zile lipsă și după oprirea ei); fără SCADA rămân arhiva și citirile noastre", JSON.stringify(hs([[t(0), 10], [t(4), 14]])) === "[10,12,14,15,17]" && JSON.stringify(hs([])) === "[10,12,15,17]", JSON.stringify([hs([[t(0), 10], [t(4), 14]]), hs([])]));
 }
 
 section7.then(() => section8).then(() => sectionNotify).then(() => sectionLw).then(() => sectionCoalesce()).then(() => sectionI18n()).then(() => {

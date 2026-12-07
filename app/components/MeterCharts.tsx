@@ -51,9 +51,9 @@ export default function MeterCharts({ store, filters, patch, all, flt, ctx, pend
     { key: "warn", label: "Avertizare (1–7 zile fără citire)", value: flt.flags.warn, ghost: all.flags.warn, tone: "warning", glyph: "◆" },
     { key: "crit", label: "Critic (peste 7 zile fără citire)", value: flt.flags.crit, ghost: all.flags.crit, tone: "critical", glyph: "✕" },
     { key: "noact", label: "Fără nicio citire", value: flt.flags.noact, ghost: all.flags.noact, tone: "neutral", glyph: "○" },
-    { key: "active", label: "Marcat activ în SCADA (active = true)", value: flt.flags.active, ghost: all.flags.active, tone: "good", glyph: "✓" },
+    { key: "active", label: "Marcat activ (mesaj în ultimele 7 zile)", value: flt.flags.active, ghost: all.flags.active, tone: "good", glyph: "✓" },
     { key: "batt", label: "Baterie slabă", value: flt.flags.batt, ghost: all.flags.batt, tone: "serious", glyph: "▲" },
-    { key: "inactive", label: "Inactiv în SCADA (alertă)", value: flt.flags.inactive, ghost: all.flags.inactive, tone: "critical", glyph: "✕" },
+    { key: "inactive", label: "Inactiv (alertă)", value: flt.flags.inactive, ghost: all.flags.inactive, tone: "critical", glyph: "✕" },
     { key: "dup", label: "Serie repetată (același număr radio)", value: flt.flags.dup, ghost: all.flags.dup, tone: "warning", glyph: "◆" },
     { key: "button", label: "Buton apăsat", value: flt.flags.button, ghost: all.flags.button, tone: "warning", glyph: "◆" },
     { key: "magnet", label: "Magnet detectat", value: flt.flags.magnet, ghost: all.flags.magnet, tone: "warning", glyph: "◆" },
@@ -166,11 +166,11 @@ export default function MeterCharts({ store, filters, patch, all, flt, ctx, pend
           <ColumnChart unit="contoare" bars={timeBars} ariaLabel="Contoare după momentul ultimei citiri" selected={fromMs === fromMs || toMs === toMs ? timeSel : undefined} onBrush={timeBrush} onBar={(i) => timeBrush(i, i)} labelWidth={96} />
         </ChartCard>
 
-        <ChartCard title="Stare și alerte" hint="activitatea (după momentul ultimei citiri de volum) ca în SCADA. Click filtrează (SAU)" table={tableOf(flagItems)}>
+        <ChartCard title="Stare și alerte" hint="activitatea (după momentul ultimei citiri de volum). Click filtrează (SAU)" table={tableOf(flagItems)}>
           <BarList unit="contoare" items={flagItems} selected={flagSelected} onToggle={toggleFlag} top={14} ariaLabel="Stări ale contoarelor" />
         </ChartCard>
 
-        <ChartCard title="Contoare pe filială" hint="filiala din facturare (FIL), altfel din clientul SCADA" table={tableOf(branches)}>
+        <ChartCard title="Contoare pe filială" hint="filiala din facturare (FIL), altfel din grupul contorului" table={tableOf(branches)}>
           <BarList unit="contoare" items={branches} selected={toList(filters.branch)} onToggle={(k) => patch({ branch: toggleIn(filters.branch, k) })} top={12} ariaLabel="Contoare pe filială" />
         </ChartCard>
 
@@ -182,7 +182,7 @@ export default function MeterCharts({ store, filters, patch, all, flt, ctx, pend
           <BarList unit="contoare" items={cities} selected={toList(filters.city)} onToggle={(k) => patch({ city: toggleIn(filters.city, k) })} ariaLabel="Contoare pe oraș" />
         </ChartCard>
 
-        <ChartCard title="Profil contor" hint="profilul de dispozitiv din SCADA" table={tableOf(profiles)}>
+        <ChartCard title="Profil contor" hint="profilul de dispozitiv" table={tableOf(profiles)}>
           <BarList unit="contoare" items={profiles} selected={toList(filters.profile)} onToggle={(k) => patch({ profile: toggleIn(filters.profile, k) })} top={12} ariaLabel="Contoare pe profil" />
         </ChartCard>
 
@@ -209,7 +209,7 @@ export default function MeterCharts({ store, filters, patch, all, flt, ctx, pend
           <p className="cell-sub" style={{ margin: "4px 0 0" }}>{nf.format(flt.valNone)} contoare fără citire sau cu valoare negativă nu apar în grafic.</p>
         </ChartCard>
 
-        <ChartCard title="Consum zilnic (L)" hint="dailyConsumption din SCADA — glisează pentru interval" table={barsTable(dcBars)}>
+        <ChartCard title="Consum zilnic (L)" hint="consumul ultimei zile cu citiri — glisează pentru interval" table={barsTable(dcBars)}>
           <ColumnChart
             unit="contoare"
             bars={dcBars} ariaLabel="Distribuția consumului zilnic" labelWidth={46}

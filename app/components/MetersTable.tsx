@@ -154,7 +154,7 @@ export default function MetersTable({ userId, antennas, warm, head, initialFilte
   // consumul perioadei alese: ziua / luna SCADA începe la miezul nopții UTC (la Chișinău 02:00 iarna, 03:00 vara), deci „azi” nu e ziua calendaristică locală
   const consLitres = result ? (consPeriod === "day" ? result.consDay : consPeriod === "yest" ? result.consYest : result.consMonth) : 0;
   const consCount = result ? (consPeriod === "day" ? result.consDayN : consPeriod === "yest" ? result.consYestN : result.consMonthN) : 0;
-  const consWhat = consPeriod === "day" ? `ziua SCADA curentă (începe la ${dayFrom})` : consPeriod === "yest" ? "ziua SCADA anterioară, completă" : "luna curentă";
+  const consWhat = consPeriod === "day" ? `ziua curentă (începe la ${dayFrom})` : consPeriod === "yest" ? "ziua anterioară, completă" : "luna curentă";
   const newestTs = store && store.n > 0 ? store.ts[store.order[0]] : head.rows[0]?.ts ?? null;
   const ready = !!store && !!result;
 
@@ -250,7 +250,7 @@ export default function MetersTable({ userId, antennas, warm, head, initialFilte
           s={result ? `${consWhat} · au raportat ${nf.format(consCount)} din ${nf.format(result.matched)} contoare` : " "}
           busy={pending}
         />
-        <Stat k="Alerte" v={result ? nf.format(result.alerts) : "—"} s="baterie slabă / inactiv în SCADA" alert={!!result && result.alerts > 0} busy={pending} />
+        <Stat k="Alerte" v={result ? nf.format(result.alerts) : "—"} s="baterie slabă / inactiv" alert={!!result && result.alerts > 0} busy={pending} />
         <Stat k="Ultima citire" v={newestTs ? fmtTime(newestTs).slice(11) : "—"} s={newestTs ? <Ago ts={newestTs} /> : " "} />
       </section>
       )}
@@ -509,7 +509,7 @@ function Grid(p: GridProps) {
           <div className="empty">
             <h2>Nu există contoare în baza de date</h2>
             <p style={{ margin: 0 }}>
-              Rulează sincronizarea: <code>npm run sync:meters</code> (citește SCADA și getmgdb).
+              Rulează sincronizarea: <code>npm run sync:meters</code> (citește facturarea din getmgdb).
             </p>
           </div>
         )}
@@ -569,7 +569,7 @@ function Row({ r, i, top, selected, onOpen, onDevice, onSerial, flow, now, cols 
       case "ts": {
         const shown = r.ts > now ? now : r.ts; // ceasul contorului poate merge înainte cu câteva minute: o citire nu poate fi în viitor
         return (
-          <div key={c} role="cell" title={`Citirea de volum: ${r.ts > 0 ? fmtTime(r.ts) : "—"}${r.ts > now ? " (ceasul contorului merge înainte; se arată ora actuală)" : ""}\nUltima activitate în SCADA: ${r.ac !== null ? fmtTime(r.ac) : "—"}\nAlarmă de inactivitate: ${r.ia !== null ? fmtTime(r.ia) : "—"}`}>
+          <div key={c} role="cell" title={`Citirea de volum: ${r.ts > 0 ? fmtTime(r.ts) : "—"}${r.ts > now ? " (ceasul contorului merge înainte; se arată ora actuală)" : ""}\nUltima activitate: ${r.ac !== null ? fmtTime(r.ac) : "—"}\nAlarmă de inactivitate: ${r.ia !== null ? fmtTime(r.ia) : "—"}`}>
             {r.ts > 0 ? (
               <>
                 <div className="mono cell-main" suppressHydrationWarning>{fmtTime(shown).slice(11)}</div>
@@ -583,7 +583,7 @@ function Row({ r, i, top, selected, onOpen, onDevice, onSerial, flow, now, cols 
       }
       case "ac":
         return (
-          <div key={c} role="cell" title={`active în SCADA: ${f & FLAG.ACTIVE ? "true" : f & FLAG.INACTIVE ? "false" : "lipsește"}\nActivitate: ${act === 0 ? "sub 24 h" : act === 1 ? "1–7 zile" : act === 2 ? "peste 7 zile" : "fără citire"}`}>
+          <div key={c} role="cell" title={`activ: ${f & FLAG.ACTIVE ? "true" : f & FLAG.INACTIVE ? "false" : "lipsește"}\nActivitate: ${act === 0 ? "sub 24 h" : act === 1 ? "1–7 zile" : act === 2 ? "peste 7 zile" : "fără citire"}`}>
             <span className={`adot ${band}`} role="img" aria-label={band === "g" ? "activ" : band === "y" ? "avertizare" : band === "r" ? "inactiv sau critic" : "fără citire"} />
           </div>
         );
@@ -672,7 +672,7 @@ function Row({ r, i, top, selected, onOpen, onDevice, onSerial, flow, now, cols 
               {act === 1 ? <span className="badge warn" title="Ultima citire acum 1–7 zile">Avertizare</span> : null}
               {act === 2 ? <span className="badge danger" title="Ultima citire acum mai mult de 7 zile">Critic</span> : null}
               {f & FLAG.BATT ? <span className="badge danger">Baterie slabă</span> : null}
-              {f & FLAG.INACTIVE ? <span className="badge danger" title="Inactiv în SCADA (atributul active = false)">Inactiv</span> : null}
+              {f & FLAG.INACTIVE ? <span className="badge danger" title="Inactiv: niciun mesaj de peste 7 zile">Inactiv</span> : null}
               {f & FLAG.DUP ? (
                 <button type="button" className="badge warn badge-btn" title={`Același număr radio (${serial ?? "?"}) apare la mai multe dispozitive. Click: arată-le împreună.`} onClick={(e) => { e.stopPropagation(); if (serial) onSerial(serial); }}>
                   Serie repetată

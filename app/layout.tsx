@@ -7,7 +7,7 @@ const I18N_WAIT = "try{var l=localStorage.getItem('mg:lang');if(l==='en'||l==='r
 
 export const metadata: Metadata = {
   title: { default: "Moldovagaz", template: "%s · Moldovagaz" },
-  description: "Monitorizare contoare de gaz Moldovagaz (SCADA).",
+  description: "Monitorizare contoare de gaz Moldovagaz.",
   robots: { index: false, follow: false },
   applicationName: "Moldovagaz",
   appleWebApp: { capable: true, title: "Moldovagaz", statusBarStyle: "default" },

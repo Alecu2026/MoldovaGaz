@@ -1,6 +1,5 @@
 import { FLAG } from "./meter-shared";
-import { CLIENT_KEYS, SERVER_KEYS, buildDocs, hashBody, type Bill, type Dev, type MeterDoc } from "./meter-sync";
-import type { TbLatest } from "./thingsboard";
+import { CLIENT_KEYS, SERVER_KEYS, buildDocs, hashBody, type Bill, type Dev, type MeterDoc, type TbLatest } from "./meter-sync";
 import { eventToMsg, looksLikeEvent, looksLikeUplink, normTs, uplinkToMsg } from "./integration-uplink";
 
 export { normTs };
@@ -39,6 +38,8 @@ export type IntegrationMsg = {
   pulse?: { t: number; v: number } | null;
   /** contorul de cadre LoRaWAN al uplink-ului: un mesaj cu fCnt mai mic decât cel deja primit e vechi și nu are voie să dea valorile înapoi */
   fcnt?: number | null;
+  /** valorile pe ore din mesaj: [momentul, impulsuri]; se salvează în istoricul nostru pe ore (lib/meter-hours.ts) */
+  hrs?: [number, number][];
   /** canalul după formă: «http» = integrarea HTTP a ChirpStack (objectJSON / devEUI în base64), «mqtt» = JSON-ul trimis de Node-RED */
   via?: "mqtt" | "http";
 };
@@ -157,22 +158,93 @@ export function isStaleUplink(inc: { fcnt: number | null | undefined; pulse?: nu
   return true;
 }
 
+/** La aceste două contoare regula din SCADA înmulțește Instalation_Litres cu 10 (verificat pe valorile lor). */
+const LITRES_X10 = new Set(["S4154_00316107_2025", "S4154_00315947_2025"]);
+
+/**
+ * Volumul total în litri, regula din SCADA (1 impuls = 10 L): Instalation_Litres + (impulsuri − ModuleInitialValue) × 10; ModuleInitialValue lipsă = 0.
+ * null când lipsește Instalation_Litres sau rezultatul ar fi negativ.
+ */
+export function litresOf(attrs: Record<string, unknown>, pulse: number, name = ""): number | null {
+  const raw = String(attrs.Instalation_Litres ?? "").trim();
+  const inst = Number(raw), init = Number(String(attrs.ModuleInitialValue ?? "0").trim());
+  if (raw === "" || !Number.isFinite(inst) || !Number.isFinite(init)) return null;
+  const litres = (LITRES_X10.has(name) ? inst * 10 : inst) + (pulse - init) * 10;
+  return litres >= 0 ? litres : null;
+}
+
+/** Cât timp rămâne valabilă o cerere de calibrare («Module Calibration»), ca în SCADA: 7 ore. */
+export const CALIBRATION_WAIT_MS = 7 * 3_600_000;
+/** Ce a cerut instalatorul și încă n-a ajuns pe contor: un document pe contor, aplicat de următorul mesaj al lui (scris separat de contor, ca un pachet în lucru să nu-l suprascrie). */
+export const SETTINGS_COLLECTION = "meter_settings";
+export type MeterSetting = { _id: string; litres?: number; calibrateAt?: number; at: number };
+
+/** Cât poate fi de veche citirea dinaintea unei zile / luni noi ca să servească drept punct de plecare. */
+const BASE_MAX_AGE_MS = 36 * 3_600_000;
+
+/**
+ * Consumul zilei și al lunii curente (litri, ora UTC: aceleași chei și aceeași formă ca valorile pe care le calcula SCADA: `t` = începutul perioadei), ținut la fiecare citire nouă:
+ * în aceeași perioadă se adună diferența față de citirea anterioară; într-o perioadă nouă se pornește de la citirea anterioară, doar dacă e destul de recentă.
+ * Fără punct de plecare de încredere valoarea lipsește (mai bine «—» decât un consum greșit).
+ */
+export function addConsumption(tel: MeterDoc["tel"], prev: { t: number; litres: number } | null, next: { t: number; litres: number }): void {
+  if (!prev || !Number.isFinite(prev.litres) || !(prev.t > 0) || next.t < prev.t) return;
+  const delta = Math.max(0, Math.round(next.litres - prev.litres));
+  const d = new Date(next.t);
+  const periods = [
+    ["dailyConsumption", Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())],
+    ["monthlyConsumption", Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)],
+  ] as const;
+  for (const [key, start] of periods) {
+    const cur = tel[key];
+    if (cur && cur.t === start && Number.isFinite(Number(cur.v))) tel[key] = { t: start, v: String(Number(cur.v) + delta) };
+    else if (prev.t < start && start - prev.t <= BASE_MAX_AGE_MS) tel[key] = { t: start, v: String(delta) };
+    else delete tel[key];
+  }
+}
+
+/** Telemetria și atributele unui document, în forma pe care o citește `buildDocs` (aceeași derivare la fiecare scriere). */
+export function latestOf(tel: MeterDoc["tel"], attrs: MeterDoc["attrs"]): TbLatest {
+  const latest: TbLatest = { TIME_SERIES: {}, SERVER_ATTRIBUTE: {}, CLIENT_ATTRIBUTE: {} };
+  for (const [k, e] of Object.entries(tel)) latest.TIME_SERIES![k] = { ts: e.t, value: e.v };
+  for (const k of SERVER_KEYS) {
+    const a = k.replace(/:$/, "");
+    if (a in attrs && attrs[a] !== null) latest.SERVER_ATTRIBUTE![k] = { ts: 0, value: String(attrs[a]) };
+  }
+  for (const k of CLIENT_KEYS) {
+    const a = `c_${k}`;
+    if (a in attrs && attrs[a] !== null) latest.CLIENT_ATTRIBUTE![k] = { ts: 0, value: String(attrs[a]) };
+  }
+  return latest;
+}
+
 export function mergeMsgs(a: IntegrationMsg, b: IntegrationMsg): IntegrationMsg {
-  if (isStaleFcnt(b.fcnt, a.fcnt) && !(b.pulse && a.pulse && b.pulse.v > a.pulse.v)) return a; // b a sosit după a, dar e un cadru mai vechi
+  // valorile pe ore se păstrează din ambele mesaje, și când al doilea e un cadru mai vechi
+  const hrs = a.hrs || b.hrs ? [...(a.hrs ?? []), ...(b.hrs ?? [])] : undefined;
+  if (isStaleFcnt(b.fcnt, a.fcnt) && !(b.pulse && a.pulse && b.pulse.v > a.pulse.v)) return hrs ? { ...a, hrs } : a; // b a sosit după a, dar e un cadru mai vechi
   const tel = { ...a.tel };
   for (const [k, e] of Object.entries(b.tel)) if (!tel[k] || e.t >= tel[k].t) tel[k] = e;
-  return { id: b.id ?? a.id, name: b.name ?? a.name, eui: b.eui ?? a.eui, nameKey: b.nameKey ?? a.nameKey ?? null, tb: { ...a.tb, ...b.tb }, bill: b.bill ?? a.bill, attrs: { ...a.attrs, ...b.attrs }, tel, pulse: b.pulse ?? a.pulse ?? null, fcnt: b.fcnt ?? a.fcnt ?? null, ...(b.gws ?? a.gws ? { gws: b.gws ?? a.gws } : {}) };
+  // contorul de impulsuri cu momentul cel mai nou
+  const pulse = a.pulse && b.pulse ? (b.pulse.t >= a.pulse.t ? b.pulse : a.pulse) : b.pulse ?? a.pulse ?? null;
+  return { id: b.id ?? a.id, name: b.name ?? a.name, eui: b.eui ?? a.eui, nameKey: b.nameKey ?? a.nameKey ?? null, tb: { ...a.tb, ...b.tb }, bill: b.bill ?? a.bill, attrs: { ...a.attrs, ...b.attrs }, tel, pulse, fcnt: b.fcnt ?? a.fcnt ?? null, ...(b.gws ?? a.gws ? { gws: b.gws ?? a.gws } : {}), ...(hrs ? { hrs } : {}) };
 }
 
 export type MeterDocIng = MeterDoc & { ing?: number };
-export type Derived = { doc: MeterDocIng; status: "created" | "updated" | "unchanged" };
+export type Derived = {
+  doc: MeterDocIng;
+  status: "created" | "updated" | "unchanged";
+  /** ce s-a consumat din cererea instalatorului: litrii puși pe contor / calibrarea făcută sau expirată */
+  used?: { litres: boolean; calibration: boolean };
+  /** momentul mesajului care a calibrat modulul (valorile pe ore dinaintea lui se calculau cu alt punct de pornire) */
+  calibratedAt?: number;
+};
 
 /**
  * Documentul contorului după mesaj: îmbină mesajul peste documentul existent (telemetria cu momentul cel mai nou câștigă, atributele se suprascriu,
  * facturarea rămâne dacă mesajul nu o aduce) și DERIVĂ rezumatul cu aceeași funcție ca la sincronizarea din SCADA.
- * „unchanged” = același conținut ca înainte (nu se scrie nimic).
+ * „unchanged” = același conținut ca înainte (nu se scrie nimic). `set` = ce a cerut instalatorul pentru acest contor.
  */
-export function mergeDerive(existing: MeterDocIng | null, id: string, msg: IntegrationMsg, now: Date): Derived {
+export function mergeDerive(existing: MeterDocIng | null, id: string, msg: IntegrationMsg, now: Date, set?: MeterSetting): Derived {
   // uplink mai vechi decât ce s-a primit deja (retransmitere / reluare): nu are voie să dea volumul sau starea înapoi
   if (existing && existing.tel.fCnt) {
     const exF = Number(existing.tel.fCnt.v), exP = existing.attrs.c_couterPulse !== undefined && existing.attrs.c_couterPulse !== null ? Number(existing.attrs.c_couterPulse) : NaN;
@@ -182,43 +254,44 @@ export function mergeDerive(existing: MeterDocIng | null, id: string, msg: Integ
   for (const [k, e] of Object.entries(msg.tel)) if (!tel[k] || e.t >= tel[k].t) tel[k] = e;
   const attrs: Record<string, string | number | boolean | null> = { ...(existing?.attrs ?? {}), ...msg.attrs };
 
-  // volumul total din contorul de impulsuri: litri = Instalation_Litres + (impulsuri − ModuleInitialValue) × 10 (1 impuls = 10 L). Verificat pe date reale.
-  // Contorul de volum doar crește: o valoare mai mică decât cea cunoscută se ignoră.
-  if (msg.pulse) {
-    const inst = Number(String(attrs.Instalation_Litres ?? "").trim());
-    const init = Number(String(attrs.ModuleInitialValue ?? "0").trim());
-    if (String(attrs.Instalation_Litres ?? "").trim() !== "" && Number.isFinite(inst) && Number.isFinite(init) && msg.pulse.v >= init) {
-      const litres = inst + (msg.pulse.v - init) * 10;
-      const known = Number(tel.Volume_m3_Total?.v);
-      if (!(Number.isFinite(known) && known * 1000 > litres + 0.5)) {
-        tel.Volume_m3_Total = { t: msg.pulse.t, v: (litres / 1000).toFixed(3) };
-        tel.Volume_m3_Total_ts = { t: msg.pulse.t, v: tel.Volume_m3_Total.v }; // activitatea (citirea) se țese după aceeași valoare, ca să nu rămână în urma unei valori vechi din SCADA
-        attrs.c_couterPulse = String(msg.pulse.v);
-        attrs.c_Volume_m3 = (msg.pulse.v / 100).toFixed(2);
-      }
+  // ca în SCADA: litrii de pe cadran se pun pe contor, iar calibrarea ia impulsurile acestui mesaj drept valoare de pornire a modulului
+  const name = msg.name ?? existing?.tb.name ?? "";
+  const before = existing?.tel.Volume_m3_Total;
+  const pulse = msg.pulse && !(before && msg.pulse.t < before.t) ? msg.pulse : null; // o citire mai veche decât cea cunoscută nu se aplică
+  if (set?.litres !== undefined) attrs.Instalation_Litres = String(set.litres);
+  const expired = set?.calibrateAt !== undefined && now.getTime() - set.calibrateAt > CALIBRATION_WAIT_MS;
+  const calibration = set?.calibrateAt !== undefined && !expired && pulse ? pulse : null;
+  if (calibration) {
+    attrs.ModuleInitialValue = String(calibration.v);
+    attrs.Data_Calibrarii = String(calibration.t);
+  }
+
+  // volumul total din contorul de impulsuri (vezi litresOf); ca în SCADA poate și să scadă (recalibrare, modul repornit). Verificat pe date reale.
+  if (pulse) {
+    const litres = litresOf(attrs, pulse.v, name);
+    if (litres !== null) {
+      // consumul = impulsurile noi × 10 L: o calibrare sau alți litri de instalare schimbă volumul, dar nu sunt gaz consumat
+      const last = existing?.attrs.c_couterPulse;
+      const prevPulse = last === undefined || last === null || last === "" ? NaN : Number(last);
+      if (before) addConsumption(tel, { t: before.t, litres: Number.isFinite(prevPulse) ? litres - (pulse.v - prevPulse) * 10 : Number(before.v) * 1000 }, { t: pulse.t, litres });
+      tel.Volume_m3_Total = { t: pulse.t, v: (litres / 1000).toFixed(3) };
+      tel.Volume_m3_Total_ts = { t: pulse.t, v: tel.Volume_m3_Total.v }; // activitatea (citirea) se țese după aceeași valoare, ca să nu rămână în urma unei valori vechi
+      attrs.c_couterPulse = String(pulse.v);
+      attrs.c_Volume_m3 = (pulse.v / 100).toFixed(2);
     }
   }
 
   const customerId = msg.tb.customerId !== undefined ? msg.tb.customerId : existing?.tb.customerId ?? null;
   const dev: Dev = {
     id: { id },
-    name: msg.name ?? existing?.tb.name ?? "",
+    name,
     type: msg.tb.type ?? existing?.tb.type ?? "",
     label: msg.tb.label !== undefined ? msg.tb.label : existing?.tb.label ?? null,
     createdTime: msg.tb.createdTime ?? existing?.tb.createdTime ?? 0,
     customerId: customerId ? { id: customerId } : null,
   };
 
-  const latest: TbLatest = { TIME_SERIES: {}, SERVER_ATTRIBUTE: {}, CLIENT_ATTRIBUTE: {} };
-  for (const [k, e] of Object.entries(tel)) latest.TIME_SERIES[k] = { ts: e.t, value: e.v };
-  for (const k of SERVER_KEYS) {
-    const a = k.replace(/:$/, "");
-    if (a in attrs && attrs[a] !== null) latest.SERVER_ATTRIBUTE[k] = { ts: 0, value: String(attrs[a]) };
-  }
-  for (const k of CLIENT_KEYS) {
-    const a = `c_${k}`;
-    if (a in attrs && attrs[a] !== null) latest.CLIENT_ATTRIBUTE[k] = { ts: 0, value: String(attrs[a]) };
-  }
+  const latest = latestOf(tel, attrs);
   const bill = msg.bill ?? existing?.bill ?? null;
   const built = buildDocs([dev], [], new Map([[id, latest]]), now, { billById: new Map([[id, bill as Bill | null]]) as Map<string, Bill> }).docs[0];
 
@@ -233,30 +306,9 @@ export function mergeDerive(existing: MeterDocIng | null, id: string, msg: Integ
   const body = { s: built.s, tb: built.tb, bill: built.bill, attrs: { ...(existing?.attrs ?? {}), ...built.attrs }, tel: built.tel };
   const doc: MeterDocIng = { _id: id, updatedAt: now, h: hashBody(body), ...body };
   const status = !existing ? "created" : existing.h === doc.h ? "unchanged" : "updated";
-  return { doc, status };
-}
-
-/**
- * Contor cu citiri venite direct, mai noi decât cele din SCADA: sincronizarea NU îi dă citirile înapoi, dar trebuie să-i REÎMPROSPĂTEZE datele care vin doar din SCADA și facturare (litri la
- * instalare, SPID, metodă de citire, «defected», coordonate, data calibrării, «CC&B update», facturarea, profilul). Altfel, la contoarele care transmit des, acele date rămâneau înghețate pentru totdeauna.
- * Telemetria: pe fiecare cheie rămâne valoarea cu momentul cel mai nou. Atributele calculate din mesaje (c_couterPulse, c_Volume_m3) rămân. Întoarce null dacă nu se schimbă nimic.
- */
-export function refreshFromScada(existing: MeterDocIng, scada: MeterDoc, now: Date): MeterDocIng | null {
-  const tel: MeterDoc["tel"] = { ...scada.tel };
-  for (const [k, e] of Object.entries(existing.tel)) if (!tel[k] || e.t >= tel[k].t) tel[k] = e;
-  const attrs: MeterDoc["attrs"] = { ...(existing.attrs ?? {}), ...scada.attrs };
-  for (const k of ["c_couterPulse", "c_Volume_m3"]) if (existing.attrs?.[k] !== undefined) attrs[k] = existing.attrs[k];
-  const base: MeterDocIng = { ...scada, tel, attrs };
-  const empty: IntegrationMsg = { id: existing._id, name: null, eui: null, tb: {}, bill: null, attrs: {}, tel: {} };
-  const doc = mergeDerive(base, existing._id, empty, now).doc;
-  doc.ing = existing.ing;
-  return doc.h === existing.h ? null : doc;
-}
-
-/** Când sincronizarea din SCADA NU are voie să suprascrie un contor: datele lui venite prin integrare sunt la fel de noi sau mai noi decât cele din SCADA. */
-export function ingestIsNewer(existing: { ing?: number; s?: { t?: number } } | undefined, scadaReadingTs: number): boolean {
-  if (!existing || typeof existing.ing !== "number") return false;
-  const t = existing.s?.t ?? 0;
-  if (t > Date.now() + 3_600_000) return false; // dată imposibilă în viitor (ceas greșit): nu are voie să blocheze actualizarea din SCADA
-  return t >= scadaReadingTs;
+  return {
+    doc, status,
+    ...(set ? { used: { litres: set.litres !== undefined, calibration: calibration !== null || expired } } : {}),
+    ...(calibration ? { calibratedAt: calibration.t } : {}),
+  };
 }

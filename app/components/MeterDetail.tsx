@@ -12,7 +12,7 @@ const MeterLocation = dynamic(() => import("./MeterLocation"), { ssr: false, loa
 
 type Obj = Record<string, unknown>;
 type Detail = { id: string; updatedAt: string; tb: Obj; bill: Obj | null; attrs: Obj; tel: Record<string, { t: number; v: string }>; s: Obj };
-type History = { hourly: [number, number][]; transmissions: [number, number][]; days: number; fetchedAt: number; source?: "live" | "stored"; storedAt?: number };
+type History = { hourly: [number, number][]; transmissions: [number, number][]; days: number; fetchedAt: number; from?: number | null; scadaDown?: boolean };
 
 const nf3 = new Intl.NumberFormat("ro-RO", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 const p2 = (n: number) => String(n).padStart(2, "0");
@@ -84,7 +84,7 @@ function Photo({ id, title }: { id: string; title: string }) {
   );
 }
 
-/** Panou lateral cu tot ce se știe despre un contor: facturare, atribute, ultima telemetrie și istoricul Volume (m3) din SCADA. */
+/** Panou lateral cu tot ce se știe despre un contor: facturare, atribute, ultima telemetrie și istoricul Volume (m3): SCADA cât răspunde, completat cu citirile primite direct. */
 export default function MeterDetail({ id, onClose }: { id: string; onClose: () => void }) {
   const [data, setData] = useState<{ id: string; item: Detail | null; error: string | null } | null>(null);
   const [days, setDays] = useState(30);
@@ -116,7 +116,7 @@ export default function MeterDetail({ id, onClose }: { id: string; onClose: () =
     let alive = true;
     fetch(`/api/meters/${id}/history?days=${days}`)
       .then(async (r) => {
-        if (!r.ok) throw new Error("Istoricul nu e disponibil acum (SCADA nu răspunde).");
+        if (!r.ok) throw new Error("Istoricul nu e disponibil acum.");
         const j = (await r.json()) as History;
         if (alive) setHist({ key: histKey, h: j, error: null });
       })
@@ -204,7 +204,7 @@ export default function MeterDetail({ id, onClose }: { id: string; onClose: () =
               <div className="kpis" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", marginBottom: 12 }}>
                 <div className="stat"><div className="k">Ultima citire</div><div className="v" style={{ fontSize: 20 }}>{typeof s.v === "number" ? nf3.format(s.v) : "—"}</div><div className="s">{Number(s.t) > 0 ? dt(Number(s.t)) : "fără citiri"}</div></div>
                 <div className="stat"><div className="k">Consum în perioadă</div><div className="v" style={{ fontSize: 20 }}>{series.length > 1 ? `${nf3.format(cons.total)} m³` : "—"}</div><div className="s">{series.length} citiri / {days} zile</div></div>
-                <div className="stat"><div className="k">Consum zilnic (SCADA)</div><div className="v" style={{ fontSize: 20 }}>{typeof s.dc === "number" ? `${nf.format(s.dc)} L` : "—"}</div><div className="s">lunar: {typeof s.mc === "number" ? `${nf.format(s.mc)} L` : "—"}</div></div>
+                <div className="stat"><div className="k">Consum zilnic</div><div className="v" style={{ fontSize: 20 }}>{typeof s.dc === "number" ? `${nf.format(s.dc)} L` : "—"}</div><div className="s">lunar: {typeof s.mc === "number" ? `${nf.format(s.mc)} L` : "—"}</div></div>
               </div>
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 8 }}>
                 <label className="field" style={{ width: 150 }}>
@@ -226,15 +226,12 @@ export default function MeterDetail({ id, onClose }: { id: string; onClose: () =
               {!histLoading && h && (
                 cons.bars.length > 0 ? (
                   <>
-                    {h.source === "stored" && (
-                      <p className="cell-sub" role="note" style={{ margin: "0 0 6px", color: "var(--warn)", whiteSpace: "normal" }}>
-                        Istoric din arhivă (SCADA nu poate fi interogat acum de pe server): ultima citire arhivată {dt(h.fetchedAt)}, arhivă încărcată {h.storedAt ? dt(h.storedAt) : "—"}; acoperă ultimele ~90 de zile.
-                      </p>
-                    )}
+                    {h.scadaDown ? <p className="cell-sub" role="note" style={{ margin: "0 0 6px", color: "var(--warn)", whiteSpace: "normal" }}>SCADA nu răspunde: se arată doar datele salvate la noi.</p> : null}
+                    {h.from ? <p className="cell-sub" role="note" style={{ margin: "0 0 6px" }}>{`Prima citire din perioadă: ${dt(h.from)}.`}</p> : null}
                     <p className="cell-sub" style={{ margin: "0 0 2px", fontWeight: 600 }}>Consum în m³, pe {by === "day" ? "zi" : "oră"}</p>
                     <ColumnChart unit="m³" bars={cons.bars} ariaLabel={`Consum pe ${by === "day" ? "zi" : "oră"} (m³)`} labelWidth={by === "day" ? 56 : 90} />
                     <p className="cell-sub" style={{ margin: "6px 0 0", whiteSpace: "normal" }}>
-                      Dacă între două citiri trec mai multe zile, tot consumul acelui interval apare în ziua celei de-a doua citiri (de aici vârfurile). Consum = diferența dintre citiri consecutive ale Volume_m3_Total_ts (m³){cons.anomalies ? ` · ${cons.anomalies} scăderi ale contorului ignorate (resetare / corecție)` : ""}.
+                      Dacă între două citiri trec mai multe zile, tot consumul acelui interval apare în ziua celei de-a doua citiri (de aici vârfurile). Consum = diferența dintre citiri consecutive (m³){cons.anomalies ? ` · ${cons.anomalies} scăderi ale contorului ignorate (resetare / corecție)` : ""}.
                       {h.hourly.length < 2 && h.transmissions.length >= 2 ? " Nu există citiri orare în perioadă: folosesc valorile de la transmisii." : ""}
                     </p>
                   </>
@@ -290,7 +287,7 @@ export default function MeterDetail({ id, onClose }: { id: string; onClose: () =
             </section>
 
             <section>
-              <h3>SCADA</h3>
+              <h3>Dispozitiv</h3>
               <dl className="kv">
                 <dt>Nume</dt><dd className="mono">{text(item.tb.name)}</dd>
                 <dt>Profil</dt><dd>{text(item.tb.type)}</dd>

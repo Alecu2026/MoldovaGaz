@@ -153,6 +153,19 @@ export function cleanPatch(body: unknown): { patch: Patch } | { error: string } 
   return { patch };
 }
 
+/**
+ * Ce trebuie să ajungă pe contor după o salvare (ca în SCADA): litrii de pe cadran când s-au schimbat sau când se cere calibrarea, și cererea de calibrare
+ * («Module Calibration»). `before` = ce arăta formularul; null = nimic de trimis.
+ */
+export function settingChange(before: { Instalation_Litres: number | null; ModuleWriteInitial: boolean }, patch: Patch, now: number): { set: { litres?: number; calibrateAt?: number; at: number }; unset: { calibrateAt?: "" } } | null {
+  const litres = patch.Instalation_Litres;
+  const calibrate = patch.ModuleWriteInitial === true && !before.ModuleWriteInitial;
+  const cancel = patch.ModuleWriteInitial === false && before.ModuleWriteInitial;
+  const send = typeof litres === "number" && (litres !== before.Instalation_Litres || calibrate);
+  if (!send && !calibrate && !cancel) return null;
+  return { set: { ...(send ? { litres: litres as number } : {}), ...(calibrate ? { calibrateAt: now } : {}), at: now }, unset: cancel ? { calibrateAt: "" } : {} };
+}
+
 /* ───────── lista ecranului instalatorului, în browser (căutare / sortare / paginare locale) ───────── */
 
 /** Lista coloanară de la server (`full` = lista întreagă a zonei; altfel doar rândurile schimbate). */

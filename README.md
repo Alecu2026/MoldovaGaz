@@ -23,16 +23,15 @@ Paginile pe sursă au aceleași instrumente ca pagina principală: căutare cu m
 
 ## Sincronizarea
 
-Înainte de valorile din SCADA, sincronizarea salvează și **rândurile brute** din lorawandb și getmgdb în colecțiile `src_lorawan` și `src_billing` ([lib/source-sync.ts](lib/source-sync.ts)): paginile pe sursă rămân la zi chiar dacă SCADA nu răspunde. Se scriu doar rândurile schimbate (hash pe conținut); din lorawandb se păstrează doar câmpurile de identificare (**fără** `deviceData` și chei LoRaWAN). Lista contoarelor din aplicație NU vine din lorawandb, ci din SCADA. Serverul ține lista în memorie (gzip, ETag = amprenta datelor), iar browserul o păstrează în IndexedDB și o verifică la 60 s (304 când nu s-a schimbat nimic).
+Aplicația **nu mai depinde de SCADA**, cu o singură excepție temporară: **graficul de istoric** al unui contor ia din SCADA ce are acolo (doar citire), completează zilele lipsă cu datele noastre și, dacă SCADA nu răspunde, arată doar ce e la noi. După ce istoricul va fi copiat la noi (când va fi loc), se scot și această citire, și variabilele `TB_*`. Datele contoarelor vin din mesajele primite direct (vezi integrarea), iar lista contoarelor este colecția noastră `meters`. Întreținerea din oră în oră salvează și **rândurile brute** din lorawandb și getmgdb în `src_lorawan` și `src_billing` ([lib/source-sync.ts](lib/source-sync.ts)). Serverul ține lista în memorie (gzip, ETag = amprenta datelor), iar browserul o păstrează în IndexedDB și o verifică la 60 s (304 când nu s-a schimbat nimic).
 
-`scripts/sync-meters.ts` (pm2: `<nume>-sync`, o dată pe oră, la minutul 0): citește facturarea (getmgdb), lista contoarelor din SCADA (pe client, pagini de 1000) și valorile curente (loturi de 500), cu o **pauză între cereri** (`TB_PAUSE_MS`, implicit 150 ms) ca încărcarea serverului SCADA să rămână mică. Combină totul și scrie în colecția `meters` **doar contoarele ale căror date s-au schimbat** (hash pe conținut). Contoarele care nu mai sunt în SCADA se șterg (cu plasă de siguranță dacă dispar prea multe deodată). **Doar citire** din SCADA: clientul refuză orice apel în afară de login, interogări și citiri de liste / serii. Fără `TB_URL` nu pleacă nicio cerere.
+`scripts/sync-meters.ts` (pm2: `<nume>-sync`, o dată pe oră, la minutul 0; [lib/meter-local.ts](lib/meter-local.ts)): pune pe contoare facturarea nouă din getmgdb, marchează **inactiv** contorul fără mesaje de 7 zile, adaugă **contoarele noi** (din mesajele de la contoare necunoscute, doar dacă numărul radio e în facturare), completează istoricul de citiri și analiza nopților. Scrie doar contoarele schimbate și **nu șterge** niciunul. Consumul zilei și al lunii se ține la primirea fiecărui mesaj. Dacă getmgdb nu răspunde, restul se face oricum.
+
+**Volumul** se calculează la fiecare mesaj, cu regula din SCADA: `Instalation_Litres + (impulsuri − ModuleInitialValue) × 10` litri (1 impuls = 10 L; la două contoare din Orhei `Instalation_Litres` × 10, ca acolo). Poate și să scadă (recalibrare, modul repornit); consumul zilei și al lunii numără doar impulsurile noi. **Calibrarea** («Module Calibration» în ecranul instalatorului): impulsurile următorului mesaj devin `ModuleInitialValue`, iar volumul pornește de la litrii de pe cadran; cererea expiră după 7 ore. Vezi `mergeDerive` în [lib/integration.ts](lib/integration.ts).
 
 ```bash
-npm run sync:meters                       # sincronizare completă
-npm run sync:meters -- --dry              # doar citește și combină; afișează statistici (nu scrie nimic)
-npm run sync:meters -- --dry --out f.json # la fel, + salvează documentele într-un fișier
-npm run sync:meters -- --load f.json      # scrie documentele din fișier (fără rețea) — încărcare inițială
-npm run sync:meters -- --patch-geo        # completează coordonatele pe documentele existente, din atributele lor (fără rețea)
+npm run sync:meters                       # întreținerea completă
+npm run sync:meters -- --dry              # doar calculează și afișează statistici (nu scrie nimic)
 npm run sync:sources                      # doar rândurile brute din lorawandb + getmgdb → `src_lorawan` / `src_billing` (fără SCADA)
 npm run sync:sources -- --dry             # le citește și numără, fără să scrie nimic
 npm run check                             # verifică filtrele, agregările, actualizările pe loc și combinarea (date sintetice)
@@ -46,7 +45,7 @@ npm run seed:user -- admin@exemplu.md ParolaPuternica "Nume" super_admin   # pri
 npm run dev                                                               # http://localhost:3000
 ```
 
-`.env.local` (nu se comite; model în [.env.example](.env.example)): `DATABASE_URL`, `TB_USER`, `TB_PASS` (+ opțional `TB_URL`, `LORAWAN_DB_URL`, `MG_DB_URL`, `PORT`, `PM2_NAME`, `INSECURE_COOKIES`, `MONGO_DNS_SERVERS`).
+`.env.local` (nu se comite; model în [.env.example](.env.example)): `DATABASE_URL` (+ opțional `INTEGRATION_TOKEN`, `LORAWAN_DB_URL`, `MG_DB_URL`, `PORT`, `PM2_NAME`, `INSECURE_COOKIES`, `MONGO_DNS_SERVERS`).
 
 ## Producție (server cu pm2, din GitHub)
 
@@ -54,7 +53,7 @@ Pe server: Node 20+, `git`, `pm2` (`npm i -g pm2`).
 
 ```bash
 git clone https://github.com/Alecu2026/MoldovaGaz.git && cd MoldovaGaz
-cp .env.example .env.local && nano .env.local   # DATABASE_URL, TB_USER, TB_PASS, PORT, PM2_NAME
+cp .env.example .env.local && nano .env.local   # DATABASE_URL, INTEGRATION_TOKEN, PORT, PM2_NAME
 npm ci && npm run seed:user -- admin@exemplu.md ParolaPuternica "Nume" super_admin
 ./deploy/deploy.sh                               # git pull, npm ci (doar dacă s-au schimbat dependențele), build, pm2 start/reload
 pm2 startup && pm2 save                          # pornire automată după reboot
@@ -62,7 +61,7 @@ pm2 startup && pm2 save                          # pornire automată după reboo
 
 [ecosystem.config.js](ecosystem.config.js) pornește trei procese: aplicația (un singur proces, intenționat: lista din memorie e per proces), `<nume>-sync` (sincronizarea, o dată pe oră) și `<nume>-autodeploy` (la un minut face `git fetch` și, dacă există commit nou, rulează [deploy/deploy.sh](deploy/deploy.sh); la build eșuat revine la commit-ul anterior). Fără secrete în GitHub și fără SSH spre server. Variantă alternativă: [.github/workflows/deploy.yml](.github/workflows/deploy.yml) (GitHub Actions + SSH) — nu o folosi împreună cu `autodeploy`.
 
-**Rețea:** serverul trebuie să ajungă la SCADA (`TB_URL`, de preferat adresa internă `http://192.168.77.24:8080`) și la lorawandb / getmgdb din LAN. `TB_URL` e obligatoriu: fără el nu se face nicio cerere către SCADA. Exemplu nginx: [deploy/nginx.conf.example](deploy/nginx.conf.example).
+**Rețea:** serverul trebuie să primească mesajele contoarelor (integrarea) și să ajungă la lorawandb / getmgdb din LAN. Exemplu nginx: [deploy/nginx.conf.example](deploy/nginx.conf.example).
 
 **Alt proiect pe același server:** `PORT` și `PM2_NAME` diferite în `.env.local`, un record DNS `A` pentru subdomeniu, un site nginx nou (`proxy_pass` spre portul ales) și certificat (`certbot --nginx -d subdomeniu`). Cookie-urile sunt per subdomeniu.
 
@@ -76,7 +75,7 @@ Același model ca „tasks” din StefanPWA, adaptat la rânduri care se modific
 4. **Sincronizare incrementală** — `/api/meters/delta?after=<seq>` întoarce doar contoarele modificate (zero rânduri = câteva zeci de octeți). „Live” = o întrebare la 30 s cât timp fila e vizibilă.
 5. **Virtualizare** — în DOM stau ~20 de rânduri, indiferent de număr; filtrarea / sortarea rulează într-o trecere peste vectori tipizați (câțiva ms).
 6. Prima pictare vine din HTML (primele 40 de rânduri) și, dacă browserul are deja versiunea curentă, **nu se face nicio cerere**.
-7. **Istoricul** unui contor nu intră în listă: se citește din ThingsBoard doar când deschizi contorul (`/api/meters/<id>/history`, doar citire, 60 s în memorie).
+7. **Istoricul** unui contor nu intră în listă: se citește doar când deschizi contorul (`/api/meters/<id>/history`: SCADA cât răspunde + datele noastre, 60 s în memorie).
 
 ## Filtre și grafice
 
@@ -173,12 +172,10 @@ Pe lângă fișierul CSV, citirile unui raport se pot **trimite direct în Oracl
 
 ## Pozele contoarelor
 
-În SCADA fiecare contor poate avea atributul `image` (poza de la montaj, JPEG ca text base64, 1,5–3,5 MB). Nu le păstrăm așa: [scripts/pull-photos.ts](scripts/pull-photos.ts) ([lib/photo-job.ts](lib/photo-job.ts)) le citește din SCADA (**doar citire**, un contor pe cerere, doar cheia `image`), le decodează, le micșorează cu `sharp` (cel mult 1600 px pe latura lungă, orientarea din EXIF aplicată, **fără metadate, deci fără locația din poză**) și le scrie ca fișiere pe disc: `<PHOTO_DIR>/<primele 2 caractere ale id-ului>/<id>.jpg` și `<id>_t.jpg` (miniatură de 240 px). Originalele nu se păstrează (~150 GB). În Mongo, colecția `meter_photos` ține doar starea fiecărui contor (`ok` / `none` / `err`).
+Pozele sunt fișiere pe disc: `<PHOTO_DIR>/<primele 2 caractere ale id-ului>/<id>.jpg` și `<id>_t.jpg` (miniatură de 240 px). Cele vechi au fost copiate o singură dată din SCADA; cele noi le face instalatorul, din aplicație ([lib/photos.ts](lib/photos.ts): micșorate, orientarea din EXIF aplicată, **fără metadate, deci fără locația din poză**).
 
 - **Afișare:** în detaliile fiecărui contor poza apare sus (click = popup cu zoom: rotiță spre cursor, butoane +/−, dublu-click, tragere pentru deplasare, ciupire pe tactil, taste + − 0 și săgeți, Esc); fără poză, nu ocupă loc. Ruta: `GET /api/meters/<id>/photo` (`?size=thumb` = miniatura), doar autentificat.
-- **Pornire:** aplicația pm2 `<nume>-photos` (zilnic la 22:00 și o dată la creare) pornește **doar cu `PHOTO_PULL=1`** în `.env.local`; sau manual `npm run photos:pull -- --now [--limit 200] [--refresh]`. Prima rulare le ia pe toate; apoi doar contoarele noi, cele fără poză (reverificate o dată la 7 zile) și cele cu eroare (după 10 min, de cel mult 5 ori).
-- **Reluabil și blând cu SCADA:** se poate opri oricând (pm2 stop / Ctrl+C) și continuă de unde a rămas; `PHOTO_CONCURRENCY` cereri deodată (3), `PHOTO_PAUSE_MS` între ele (150); se oprește singur dacă pe disc rămân sub `PHOTO_MIN_FREE_GB` (3) GB sau dacă SCADA nu răspunde 5 minute la rând.
-- **Loc și mărime:** `PHOTO_DIR` (implicit `photos/` lângă aplicație; poate fi un alt disc), `PHOTO_MAX_PX` (1600, ca să se poată mări la zoom). Estimat ~7 GB pentru toate contoarele (la 1000 px erau ~3,5 GB); pozele păstrate la o rezoluție mai mică decât cea cerută se refac singure, o dată. Pozele se pot reface oricând din SCADA.
+- **Loc și mărime:** `PHOTO_DIR` (implicit `photos/` lângă aplicație; poate fi un alt disc), `PHOTO_MAX_PX` (1600, ca să se poată mări la zoom). Cele copiate ocupă circa 7 GB și **trebuie păstrate în copiile de siguranță**: nu mai există de unde să fie refăcute.
 
 ## Ecranul instalatorului (/instalator)
 
@@ -187,7 +184,8 @@ Copia aplicației din SCADA pe care o folosesc instalatorii (dashboardul **<Fili
 - **Select Device** (`FilterDevices`, păstrat per utilizator; «Anulează Ultima Comandă» / «Salvează»), **Device admin table** («Nume Entitate», `active` = cerc verde / galben / roșu după ultima citire, `ActiveTime` = «<1 day» / «1<7 days» / «>7 days», `Volume_m3_Total`, `Instalation_Litres`, `Volume_Liters`, `ModuleinitialValue`, `lastActivityTime`; căutare, alegere de coloane, paginare; pe telefon acțiunile rândului sunt în ⋮), **Meter Update** (`ContorNr`, `Instalation_Litres`, `latitude` / `longitude`, `image`, `Aragaz`, `Cazan`, `Incalzire`, `Module Calibration`, `Localitate`, `Comments`), **Instalation Photo** (click = popup cu zoom), **Installation foto** (doar pe ecran lat) și **Module Location** (hartă OpenStreetMap cu locul contorului).
 - **«Salvează» se activează doar când formularul e valid și modificat**, ca în SCADA: `ContorNr`, `Instalation_Litres`, locația și poza sunt obligatorii. Locația și poza se salvează imediat, din butoanele lor.
 - **Camera** (poza: «Refă» / «Confirmă», până la 2048 px) și **scanarea QR** (cadru, zoom, lanternă; «Îndreaptă camera spre QR / Наведите камеру на QR»), plus **GPS**, merg doar pe HTTPS. Codul QR se recunoaște ca în SCADA (`:S2154.…:`, `2514.…!N…`, `:3010.…:`, `:3020.…:`); după o scanare reușită contorul se alege, filtrul se pune pe numele lui, codul se salvează și locația se salvează automat.
-- **Datele se salvează DOAR la noi**, nu în SCADA (rămâne strict citire): colecția `installer_data` (un document per contor, cu cine și când a salvat) și poza ca fișier în `<PHOTO_DIR>/installer/…` (micșorată, fără locația din poză); poza instalatorului are prioritate față de cea din SCADA în `/api/meters/<id>/photo`. `Permissions-Policy` din [next.config.ts](next.config.ts) permite camera și GPS-ul doar aplicației însăși.
+- **Datele se salvează la noi**: colecția `installer_data` (un document per contor, cu cine și când a salvat) și poza ca fișier în `<PHOTO_DIR>/installer/…` (micșorată, fără locația din poză); poza instalatorului are prioritate față de cea din SCADA în `/api/meters/<id>/photo`. `Permissions-Policy` din [next.config.ts](next.config.ts) permite camera și GPS-ul doar aplicației însăși.
+- **Litrii de instalare și calibrarea** ajung și pe contor, la următorul lui mesaj (colecția `meter_settings`): `Instalation_Litres` când s-a schimbat sau când se bifează «Module Calibration».
 - «Localitate»: la Orhei lista din SCADA (Orhei, Soldanesti, Rezina, Telenesti); la celelalte filiale, valorile folosite la cel puțin 20 de contoare ale filialei. `Volume_Liters` și `inactivityTimeout` se citesc acum la sincronizare (apar după următoarea rulare orară).
 
 - **Tabelul e instant, ca pagina Contoare:** lista contoarelor (doar zona utilizatorului) stă în memoria serverului, coloanar și mică (`lib/services/installer-store.ts`), se descarcă o dată în browser (`/api/installer/dataset`, ETag ⇒ 304 la redeschidere) și căutarea (nume / ContorNr), sortarea și paginarea (10 … 1000 / All, cu rânduri desenate doar cât se văd) sunt locale. Se pune la zi singură cu rândurile schimbate (`?since=`) și după fiecare salvare; ce introduc instalatorii (`/api/installer/edits`) suprascrie valorile din SCADA în tabel.
@@ -245,8 +243,7 @@ Aplicația trimite notificări push (standardul Web Push) când apar probleme: *
 Copia aplicației din SCADA **Gateway_App** (dashboardul «Gateways_Lorawan_App»): **Gateway admin table** (Entity name, active, Comments, Client, Gateways_name_A, CounterMessages, lastActivityTime, NrTel_SIM, ip_address, NumeInstalator; restul coloanelor din «Select columns»), **Select Device**, **Gateway Update** (Nume Instalator *, Latitude / Longitude_instalator *, image *, Instalta, Antena_mobila, NrTel_SIM, ip_address, Comments, Client, lastActivityTime), **Instalation Photo** / **Installation foto**, **Harta_Instalator** (toate antenele, verzi / roșii) și **Meters Location**; ScanQR, Foto (camera) și Location (GPS) ca în SCADA. Tip nou de utilizator: la «Utilizatori» se bifează pagina **Instalator antene** (nu depinde de filială / oraș); contul vede doar `/antene`.
 
 - **Datele introduse se salvează DOAR la noi** (`antenna_data`; poza ca fișier în `<PHOTO_DIR>/antennas/…`, micșorată, fără metadate) — nimic nu se scrie în SCADA.
-- **Lista** = antenele din SCADA (colecția `antennas`, adusă de `npm run antennas:pull` / aplicația pm2 `<nume>-antennas`, zilnic la 22:30 și la creare; doar citire: lista dispozitivelor `gatewayType` / `gatewayType1` + atributele lor) unite după EUI cu antenele care ne trimit mesaje prin integrare (`integration_gateways`: nume din rețea, ultima activitate, număr de mesaje). «active» = a auzit ceva în ultimele 24 h. Poza din SCADA (atributul `image`, ~4 MB / antenă) se aduce doar cu `ANTENNA_PHOTO_PULL=1` în `.env.local` (sau `npm run antennas:pull -- --photos`).
-- **Antenele de pe `gw.scada.md`** (serverul SCADA al antenelor: ~97 000 de dispozitive LoRaWAN, din care 185 `gatewayType` + 5 `gatewayType1` antene) se citesc cu un cont de **citire**: în `.env.local` de pe server se pun `ANTENNA_TB_URL=https://gw.scada.md`, `ANTENNA_TB_USER`, `ANTENNA_TB_PASS` (valabile doar pentru procesul `<nume>-antennas`; restul aplicației rămâne pe `TB_URL`). Din SCADA se ia și `CounterGasModules` (de câte ori antena a fost cea mai bună receptoare pentru un modul de GAZ, lanțul «Gateways_Lorawan») și data ultimei creșteri — așa se vede care antene au legătură cu contoarele noastre.
+- **Lista** = antenele păstrate în colecția `antennas` (copiate mai demult din SCADA; nu se mai actualizează de acolo) unite după EUI cu antenele care ne trimit mesaje prin integrare (`integration_gateways`: nume din rețea, ultima activitate, număr de mesaje). «active» = a auzit ceva în ultimele 24 h.
 - Mesajele pe zi (graficul) vin din agregatele integrării (`integration_gw_day`), nu din SCADA.
 
 ## Utilizatori și drepturi (/utilizatori)

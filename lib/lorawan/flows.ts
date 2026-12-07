@@ -60,7 +60,7 @@ export async function registerPrimary(m: ModuleInput, c: Ctx): Promise<Outcome> 
     c.log(`✓ dispozitivul există în ChirpStack (aplicația ${appId})`);
   } else if (g.status === 404) {
     c.log("dispozitivul nu există în ChirpStack");
-    if (m.activation === "ABP") return fail(c, "ABP: dispozitivul nu există în ChirpStack și (ca în SCADA) nu se creează automat aici");
+    if (m.activation === "ABP") return fail(c, "ABP: dispozitivul nu există în ChirpStack și nu se creează automat aici");
     if (c.dry) { c.log("(simulare) ar crea dispozitivul, apoi ar scrie cheia"); return dryOut({ applicationID: appId }); }
     let cr = await cs.createDevice(deviceBody3(m, t));
     if (cr.status === 409) {

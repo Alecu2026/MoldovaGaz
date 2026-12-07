@@ -130,7 +130,17 @@ export function uplinkToMsg(x: Record<string, unknown>, now: number = Date.now()
   if (typeof obj.decodeTime === "string") put("decodeTime", obj.decodeTime);
 
   let pulse: number | null = null;
+  // valorile pe ore trimise de contor; ora e a CEASULUI contorului, care la unele module e greșit: se primesc doar cele plauzibile (cel mult 14 zile înaintea mesajului, cel mult 1 h după)
+  const hrs: [number, number][] = [];
   for (const f of frames) {
+    if ((f.ieType === "HoursDataMul" || f.ieType === "HoursData") && Array.isArray(f.values)) {
+      for (const e of f.values.slice(0, 200)) {
+        if (!isObj(e) || !(e.channel === 0 || e.channel === undefined)) continue;
+        const ht = normTs(e.time), n = num(e.value);
+        if (ht !== null && n !== null && n >= 0 && ht <= t + 3_600_000 && ht >= t - 14 * 86_400_000 && hrs.length < 200) hrs.push([ht, n]);
+      }
+      continue;
+    }
     if (f.ieType === "CurrentDataMul" && Array.isArray(f.values)) {
       const v = f.values.find((e) => isObj(e) && (e.channel === 0 || e.channel === undefined));
       const n = isObj(v) ? num(v.value) : null;
@@ -156,7 +166,7 @@ export function uplinkToMsg(x: Record<string, unknown>, now: number = Date.now()
   const gws = gatewaysOf(x.rxInfo);
   return {
     ok: true,
-    msg: { id: null, name: null, eui: euiRaw, nameKey: nameKey(dev), tb: {}, bill: null, attrs, tel, pulse: pulse !== null ? { t, v: pulse } : null, fcnt: fCnt, via: uplinkVia(x), ...(gws.length ? { gws } : {}) },
+    msg: { id: null, name: null, eui: euiRaw, nameKey: nameKey(dev), tb: {}, bill: null, attrs, tel, pulse: pulse !== null ? { t, v: pulse } : null, fcnt: fCnt, via: uplinkVia(x), ...(gws.length ? { gws } : {}), ...(hrs.length ? { hrs } : {}) },
   };
 }
 

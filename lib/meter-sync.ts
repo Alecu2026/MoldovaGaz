@@ -1,17 +1,15 @@
 import { reportBits } from "./meter-activity-report";
 import { createHash } from "node:crypto";
 import { branchLabel, FLAG, METER_NAME, validCoords, type MeterSummary } from "./meter-shared";
-import { CUSTOMER_FIL, GAS_CUSTOMERS } from "./meter-scope";
-import { tbCustomerDevices, tbLatest, type TbEntity, type TbLatest } from "./thingsboard";
+import { CUSTOMER_FIL } from "./meter-scope";
 
 /**
- * Combină sursele într-un document pe contor (colecția `meters`):
- *  1. SCADA (iiot.scada.md) — LISTA contoarelor: toate dispozitivele celor 10 clienți de gaz (lib/meter-scope.ts), inclusiv „Defectate_*”;
- *  2. getmgdb    — facturarea Moldovagaz (filiala FIL, cont, adresă, consumator, număr radio…);
- *  3. SCADA — valorile CURENTE (Volume_m3_Total, Volume_m3_Total_ts, coordonate, semnal, baterie, consumuri…) și atributele, citite în loturi.
- * Legătura facturare ↔ dispozitiv: NUM_RADIO (8 cifre) = seria din numele dispozitivului („S2154_00070948_2022” → 00070948).
- * Filiala: din facturare (FIL); altfel din clientul dispozitivului (fiecare filială are clientul ei în SCADA, vezi lib/meter-scope.ts).
- * NU se copiază cheile LoRaWAN (APPKEY / NWKSKEY / APPSKEY) și nici imaginile din atributele dispozitivelor.
+ * Documentul unui contor (colecția `meters`) și derivarea rezumatului lui din telemetrie, atribute și facturare. Fără SCADA:
+ *  - lista contoarelor este colecția noastră `meters` (contoarele noi apar din mesajele primite direct, vezi lib/meter-local.ts);
+ *  - valorile curente vin din mesajele primite direct (lib/integration.ts);
+ *  - facturarea Moldovagaz (filiala FIL, cont, adresă, consumator, număr radio…) vine din getmgdb.
+ * Legătura facturare ↔ contor: NUM_RADIO (8 cifre) = seria din numele dispozitivului („S2154_00070948_2022” → 00070948).
+ * NU se păstrează cheile LoRaWAN (APPKEY / NWKSKEY / APPSKEY).
  */
 
 export type Dev = { id: { id: string }; name: string; type: string; label?: string | null; createdTime: number; customerId?: { id: string } | null };
@@ -22,6 +20,9 @@ export const TS_KEYS = [
   "monthlyConsumption", "yearlyConsumption", "fPort", "fCnt", "temp", "offline", "magnet", "buttonPressed", "batteryTooLowVoltage", "ieType",
   "applicationName", "decodeTime", "Magnet_Value", "Volume_Liters", // Volume_Liters: coloană în ecranul instalatorului (/instalator)
 ];
+/** Valorile curente ale unui contor, în forma pe care o citește `buildDocs`: pe grupe (serii, atribute), cheie → { ts, value }. */
+export type TbLatest = Record<string, Record<string, { ts: number; value: string }>>;
+
 export const SERVER_KEYS = [
   "FIL", "OTDELEN", "KOD_AB", "active", "lastActivityTime", "inactivityAlarmTime", "locationModule", "latitude", "longitude", "Aragaz", "Cazan",
   "Instalation_Litres", "ModuleInitialValue", "ContorNr", "ContPersonal", "OrderNr", "activation", "lorawan_registered", "emc_activation_count",
@@ -58,11 +59,6 @@ export type SyncStats = {
 };
 
 const src = (name: string, dflt: string) => process.env[name] || dflt;
-/** Pauza (ms) dintre două cereri către SCADA în timpul sincronizării: ține încărcarea serverului SCADA blândă și vizibilă. Implicit 150 ms; 0 = fără pauză. */
-const pauseMs = () => {
-  const v = Number(process.env.TB_PAUSE_MS);
-  return Number.isFinite(v) && v >= 0 && process.env.TB_PAUSE_MS !== undefined && process.env.TB_PAUSE_MS !== "" ? v : 150;
-};
 async function getJson<T>(url: string): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -83,36 +79,11 @@ export async function fetchBilling(): Promise<Bill[]> {
   return billing;
 }
 
-/** Lista brută din lorawandb (doar GET). Folosită DOAR pentru pagina „Dispozitive LoRaWAN” (colecția src_lorawan); lista contoarelor din aplicație vine din SCADA. */
+/** Lista brută din lorawandb (doar GET), pentru pagina „Dispozitive LoRaWAN” (colecția src_lorawan). */
 export async function fetchLorawan(): Promise<unknown[]> {
   const devices = await getJson<unknown[]>(src("LORAWAN_DB_URL", "http://192.168.77.11:3880/lorawandb"));
   if (!Array.isArray(devices)) throw new Error("lorawandb: așteptam o listă JSON.");
   return devices;
-}
-
-/**
- * Contoarele de gaz din SCADA: toate dispozitivele celor 10 clienți din lib/meter-scope.ts (inclusiv profilurile „Defectate_*”: și ele trimit mesaje), fără dubluri.
- * Doar citire, clientul pe rând, pagini de 1000, cu pauză între cereri. Un client care nu răspunde oprește tot (nu construim o listă incompletă).
- */
-export async function fetchDevices(log: (m: string) => void = () => {}): Promise<{ devices: Dev[]; perCustomer: { name: string; total: number; kept: number }[] }> {
-  const devices: Dev[] = [];
-  const perCustomer: { name: string; total: number; kept: number }[] = [];
-  const seen = new Set<string>();
-  const t0 = Date.now();
-  for (const c of GAS_CUSTOMERS) {
-    const r = await tbCustomerDevices(c.id, { pauseMs: pauseMs() });
-    if (r.devices.length !== r.total) throw new Error(`${c.name}: am primit ${r.devices.length} dispozitive din ${r.total} — opresc.`);
-    let kept = 0;
-    for (const d of r.devices) {
-      if (seen.has(d.id.id)) continue;
-      seen.add(d.id.id);
-      devices.push(d);
-      kept++;
-    }
-    perCustomer.push({ name: c.name, total: r.total, kept });
-    log(`  ${c.name}: ${r.total} dispozitive, ${kept} păstrate (${Math.round((Date.now() - t0) / 1000)} s)`);
-  }
-  return { devices, perCustomer };
 }
 
 const num = (v: unknown): number | null => {
@@ -134,32 +105,8 @@ const av = (l: TbLatest, scope: "SERVER_ATTRIBUTE" | "CLIENT_ATTRIBUTE", k: stri
   return e && e.value !== "" && e.value !== undefined && e.value !== null ? String(e.value) : null;
 };
 
-/** Citește în loturi valorile curente din ThingsBoard. Un lot eșuat NU oprește tot: dispozitivele lui rămân fără valori noi (`failed`). */
-export async function fetchLatest(devices: Dev[], batch = 500, log: (m: string) => void = () => {}): Promise<{ byId: Map<string, TbLatest>; failed: Set<string> }> {
-  const byId = new Map<string, TbLatest>();
-  const failed = new Set<string>();
-  const keys = { ts: TS_KEYS, server: SERVER_KEYS, client: CLIENT_KEYS };
-  const t0 = Date.now();
-  let streak = 0; // loturi eșuate la rând: dacă ThingsBoard nu răspunde deloc, nu pierdem minute cu reîncercări pe toate loturile
-  for (let i = 0; i < devices.length; i += batch) {
-    const ids = devices.slice(i, i + batch).map((d) => d.id.id);
-    try {
-      const ents: TbEntity[] = await tbLatest(ids, keys);
-      for (const e of ents) byId.set(e.entityId.id, e.latest);
-      streak = 0;
-    } catch (e) {
-      if (++streak >= 3) throw new Error(`SCADA nu răspunde (3 loturi la rând eșuate): ${(e as Error).message}`);
-      for (const id of ids) failed.add(id);
-      log(`  lot ${i}–${i + ids.length} eșuat: ${(e as Error).message}`);
-    }
-    if ((i / batch) % 10 === 9 || i + batch >= devices.length) log(`  SCADA: ${Math.min(i + batch, devices.length)} / ${devices.length} (${Math.round((Date.now() - t0) / 1000)} s)`);
-    if (i + batch < devices.length && pauseMs() > 0) await new Promise((r) => setTimeout(r, pauseMs()));
-  }
-  return { byId, failed };
-}
-
 /** Facturare indexată după NUM_RADIO (la dubluri se păstrează înregistrarea cea mai recent actualizată). */
-function indexBilling(billing: Bill[]): { byRadio: Map<string, Bill>; dups: number } {
+export function indexBilling(billing: Bill[]): { byRadio: Map<string, Bill>; dups: number } {
   const byRadio = new Map<string, Bill>();
   let dups = 0;
   for (const b of billing) {

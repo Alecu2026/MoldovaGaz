@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-[ -f .env.local ] || { echo "Lipsește .env.local — copiază .env.example și completează DATABASE_URL, TB_USER și TB_PASS."; exit 1; }
+[ -f .env.local ] || { echo "Lipsește .env.local — copiază .env.example și completează DATABASE_URL."; exit 1; }
 grep -Eq '^DATABASE_URL=' .env.local || { echo "DATABASE_URL lipsește din .env.local."; exit 1; }
 command -v pm2 >/dev/null || { echo "pm2 nu e instalat:  npm i -g pm2"; exit 1; }
 
@@ -31,20 +31,15 @@ start_or_reload() {
   if ! pm2 describe "$NAME-report" >/dev/null 2>&1; then
     pm2 start ecosystem.config.js --only "$NAME-report" --update-env
   fi
-  # extragerea pozelor din SCADA: tot separat și doar dacă nu există; fără PHOTO_PULL=1 în .env.local nu face nimic
-  if ! pm2 describe "$NAME-photos" >/dev/null 2>&1; then
-    pm2 start ecosystem.config.js --only "$NAME-photos" --update-env
-  fi
-  # antenele din SCADA (ecranul /antene): tot separat și doar dacă nu există; aduce doar atribute (puține cereri), pozele doar cu ANTENNA_PHOTO_PULL=1 în .env.local
-  if ! pm2 describe "$NAME-antennas" >/dev/null 2>&1; then
-    pm2 start ecosystem.config.js --only "$NAME-antennas" --update-env
-  fi
   # verificarea problemelor + notificările push: tot separat și doar dacă nu există; citește doar din baza noastră
   if ! pm2 describe "$NAME-alerts" >/dev/null 2>&1; then
     pm2 start ecosystem.config.js --only "$NAME-alerts" --update-env
   fi
   # curățenie: aplicația «<nume>-msgs» (numărarea mesajelor pe zi) a fost scoasă; dacă a rămas pornită de la un deploy anterior, se șterge (nu mai are script)
   pm2 delete "$NAME-msgs" >/dev/null 2>&1 || true
+  # fără SCADA: procesele care aduceau antenele și pozele de acolo se opresc (ce s-a copiat rămâne la noi)
+  pm2 delete "$NAME-antennas" >/dev/null 2>&1 || true
+  pm2 delete "$NAME-photos" >/dev/null 2>&1 || true
   pm2 save >/dev/null
 }
 

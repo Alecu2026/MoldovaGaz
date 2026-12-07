@@ -118,7 +118,7 @@ export default function LorawanPanel({ can }: { can: Can }) {
   return (
     <div className="page" style={{ overflow: "auto" }}>
       <section className="card" aria-label="Module LoRaWAN">
-        <header className="card-h"><div><h3>Module LoRaWAN (ChirpStack)</h3><p>Aceleași procese ca în SCADA: creează modulul în ChirpStack și îl activează (OTAA: cheia; ABP: adresa și cheile). Poți mai întâi să <b>simulezi</b> (doar citiri). Cheile se păstrează criptat.</p></div></header>
+        <header className="card-h"><div><h3>Module LoRaWAN (ChirpStack)</h3><p>Creează modulul în ChirpStack și îl activează (OTAA: cheia; ABP: adresa și cheile). Poți mai întâi să <b>simulezi</b> (doar citiri). Cheile se păstrează criptat.</p></div></header>
         {err && <p className="form-error" role="alert">{err}</p>}
         {cfg && (
           <div className="badges" style={{ marginBottom: 8, display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -149,7 +149,7 @@ export default function LorawanPanel({ can }: { can: Can }) {
         <div style={{ marginTop: 10 }}><button type="button" className="btn btn-primary" disabled={busy === "add"} onClick={() => void add([{ ...f, appKey: f.activation === "OTAA" ? f.appKey : "", ...(f.activation === "OTAA" ? { devAddr: "", appSKey: "", nwkSKey: "" } : {}) }])}>Adaugă modulul</button></div>
         <details style={{ marginTop: 12 }}>
           <summary style={{ cursor: "pointer", fontWeight: 600 }}>Mai multe deodată (lipește un tabel CSV / din Excel)</summary>
-          <p className="cell-sub" style={{ whiteSpace: "normal" }}>Antet: <span className="mono">{CSV_HEAD}</span> (separator «;», virgulă sau tab). La «type» se pune tipul din SCADA, ex. <span className="mono">Comrat_Gas_Meter_DP</span>; «activation» = OTAA sau ABP.</p>
+          <p className="cell-sub" style={{ whiteSpace: "normal" }}>Antet: <span className="mono">{CSV_HEAD}</span> (separator «;», virgulă sau tab). La «type» se pune tipul dispozitivului, ex. <span className="mono">Comrat_Gas_Meter_DP</span>; «activation» = OTAA sau ABP.</p>
           <textarea className="input mono" style={{ height: 120, padding: 8 }} value={csv} onChange={(e) => setCsv(e.target.value)} spellCheck={false} aria-label="Tabel CSV" />
           <div style={{ marginTop: 8 }}><button type="button" className="btn" disabled={busy === "add" || !csv.trim()} onClick={() => void add(parseCsv(csv))}>Adaugă din tabel</button></div>
         </details>
@@ -157,7 +157,7 @@ export default function LorawanPanel({ can }: { can: Can }) {
       )}
 
       <section className="card" aria-label="Antene">
-        <header className="card-h"><div><h3>Antene (gateway)</h3><p>Antena se creează aici, apoi <b>copiezi valorile</b> și o încarci manual în ChirpStack (Gateways → Create). În SCADA antenele nu se creează în ChirpStack: apar singure după primul mesaj primit prin ele, iar la noi apar în ecranul «Instalator antene» din momentul creării.</p></div></header>
+        <header className="card-h"><div><h3>Antene (gateway)</h3><p>Antena se creează aici, apoi <b>copiezi valorile</b> și o încarci manual în ChirpStack (Gateways → Create). La noi apare în ecranul «Instalator antene» din momentul creării.</p></div></header>
         {can.edit && (
         <>
         <div className="usr-grid">

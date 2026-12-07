@@ -8,7 +8,7 @@ import { GATEWAYS, GW_DAY } from "./gateways";
 import { PREFS_COLLECTION } from "./installer";
 
 /**
- * Antenele pentru ecranul instalatorului de antene (vezi lib/antennas.ts). Lista = antenele din SCADA (copia din `antennas`, adusă de scripts/pull-antennas.ts: nume, client,
+ * Antenele pentru ecranul instalatorului de antene (vezi lib/antennas.ts). Lista = antenele păstrate în `antennas` (copiate mai demult din SCADA, nu se mai actualizează de acolo: nume, client,
  * SIM, IP, instalator, locație, comentarii) + antenele care ne-au trimis mesaje prin integrare (`integration_gateways`: nume din rețea, ultima activitate, număr de mesaje, poziție),
  * unite după identificator (EUI). Ce introduce instalatorul se salvează în `antenna_data` și are prioritate; poza, ca fișier în `<PHOTO_DIR>/antennas/…`. Nimic nu se scrie în SCADA.
  */

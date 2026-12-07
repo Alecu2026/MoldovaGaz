@@ -252,7 +252,7 @@ export async function mapSummary(v?: Viewer): Promise<GwSummary> {
       return { id: r.id, name: r.name || r.id, la: pos ? pos[0] : null, lo: pos ? pos[1] : null, n: 0, last: r.last ?? 0, state: r.state, devices: 0, primary: 0, exclusive: 0, rssi: null, snr: null, silent: true };
     });
   } catch (e) {
-    console.error("[gateways] lista de antene din SCADA nu s-a putut citi:", (e as Error).message);
+    console.error("[gateways] lista de antene păstrată nu s-a putut citi:", (e as Error).message);
   }
   return extra.length ? totalsOf([...base.rows, ...extra], base.at) : base;
 }
