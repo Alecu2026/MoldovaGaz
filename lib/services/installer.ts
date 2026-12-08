@@ -4,7 +4,7 @@ import path from "node:path";
 import { getDb, COLLECTIONS } from "../mongo";
 import type { Viewer } from "../access";
 import { allowedIds, meterAllowed } from "./meter-dataset";
-import { CALIBRATION_WAIT_MS, SETTINGS_COLLECTION, type MeterSetting } from "../integration";
+import { SETTINGS_COLLECTION, type MeterSetting } from "../integration";
 import { ALL_ROWS_MAX, cleanPatch, settingChange, type ImportItem, type InstEdits, type InstallerList, type InstallerRecord, type InstallerRow, type Patch } from "../installer";
 import { decodeImage, photoDir, photoPath, processImage, validId } from "../photos";
 
@@ -108,9 +108,10 @@ export async function getRecord(id: string): Promise<InstallerRecord | null> {
   const own = await has(installerPhotoPath(id));
   const sc = !own && (await has(photoPath(id)));
   const b = (k: "Aragaz" | "Cazan" | "Incalzire") => (d?.[k] !== undefined ? d[k] === true : a[k] === true || a[k] === "true");
-  // bifa de calibrare = cererea încă în așteptare (dispare după ce un mesaj a calibrat modulul sau după 7 ore)
+  // bifa de calibrare = cererea încă în așteptare: dispare când un mesaj de după ea a calibrat modulul sau când vine un mesaj la peste 7 h după ea
+  // (după ora MESAJULUI, nu după ceas: mesajele pot sosi întârziat, vezi mergeDerive)
   const pending = await db.collection<MeterSetting>(SETTINGS_COLLECTION).findOne({ _id: id });
-  const calibrating = pending?.calibrateAt !== undefined && Date.now() - pending.calibrateAt <= CALIBRATION_WAIT_MS;
+  const calibrating = pending?.calibrateAt !== undefined;
   const loc = d?.locationModule !== undefined ? d.locationModule : a.locationModule === undefined || a.locationModule === null || a.locationModule === "na" ? "" : String(a.locationModule);
   const options = await localityOptions(String(m.s?.br ?? ""));
   return {
