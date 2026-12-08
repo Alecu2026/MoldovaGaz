@@ -17,7 +17,7 @@ import { channelOf, type Channel } from "@/lib/services/uplinks";
  * orice altceva (alt format, contor necunoscut, text care nu e JSON) se PĂSTREAZĂ pentru procesare ulterioară (colecția `integration_raw`, cu motivul) și NU dă eroare.
  * Un uplink primit a doua oară (pe celălalt canal sau reîncercat) se salvează în evidența canalelor, dar nu se prelucrează încă o dată (`duplicates` în răspuns).
  * Autentificare: `Authorization: Bearer <INTEGRATION_TOKEN>` (sau antetul `X-Integration-Token`). Corpul poate fi comprimat (`Content-Encoding: gzip`), maximum 8 MB.
- * Răspunsuri: 200 {received, accepted, kept, duplicates?} · 401 token lipsă / greșit (cu motivul) · 413 mai mare de 8 MB · 503 ocupat / dezactivat (cu Retry-After).
+ * Răspunsuri: 200 {received, accepted = received, kept: 0, later?, duplicates?} (tot ce s-a salvat e «acceptat»; `later` = păstrate pentru procesare ulterioară) · 401 token lipsă / greșit (cu motivul) · 413 mai mare de 8 MB · 503 ocupat / dezactivat (cu Retry-After).
  * Nu există blocare pe adresă: un token corect trece oricând.
  */
 const digest = (s: string) => createHash("sha256").update(s).digest();

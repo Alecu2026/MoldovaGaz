@@ -169,7 +169,7 @@ export default function IntegrationPanel({ can }: { can: Can }) {
 
       # se poate trimite orice (obiect, listă, text), cel mult 8 MB; corpul poate fi comprimat: Content-Encoding: gzip
       # contorul se identifică prin "id" (UUID), "tb.name" sau "attrs.devEUI"
-      # răspuns: { "received": 1, "accepted": 1, "kept": 0 }  (accepted = salvat · kept = păstrat pentru procesare ulterioară · duplicates = uplink primit deja, neprelucrat încă o dată)
+      # răspuns: { "received": 1, "accepted": 1, "kept": 0 }  (accepted = salvat, mereu toate · later = câte sunt păstrate pentru procesare ulterioară · duplicates = uplink primit deja, neprelucrat încă o dată)
       # canale: aceeași cerere se poate trimite și la ${origin}/api/integration/mqtt (Node-RED / MQTT) și la ${origin}/api/integration/http (integrarea HTTP a ChirpStack);
       # un uplink primit pe ambele canale se prelucrează o singură dată, iar «Comparație canale» arată ce lipsește de pe fiecare
       # 401 token greșit (cu motivul)   ·   503 ocupat (Retry-After): reîncearcă`}</pre>

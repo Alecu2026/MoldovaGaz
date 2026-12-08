@@ -102,8 +102,12 @@ async function resolver(): Promise<Resolver> {
 const resolveId = (msg: IntegrationMsg, r: Resolver | null): string | null =>
   msg.id ?? (r ? (msg.eui && r.byEui(msg.eui)) || (msg.name && r.byName(msg.name)) || (msg.nameKey && r.byKey(msg.nameKey)) || null : null);
 
-/** `accepted` = mesajele salvate (cele de aplicat + dublurile); `duplicates` = uplink-uri primite deja (pe celălalt canal sau reîncercate): salvate în evidența canalelor, neprelucrate încă o dată */
-export type AcceptResult = { received: number; accepted: number; kept: number; duplicates?: number; reasons?: string[] };
+/**
+ * `accepted` = TOATE mesajele primite (toate sunt salvate durabil: de aplicat, dubluri sau păstrate pentru mai târziu); `kept` e mereu 0 în răspuns, iar cele păstrate pentru procesare ulterioară
+ * (contor necunoscut, alt format) se numără în `later`. Altfel un expeditor care reîncearcă tot ce nu e «acceptat» se blochează pe un singur mesaj necunoscut și nu mai trimite nimic după el
+ * (s-a întâmplat 2026-12-08: coada expeditorului a stat ~6 h). `duplicates` = uplink-uri primite deja (pe celălalt canal sau reîncercate): salvate în evidența canalelor, neprelucrate încă o dată.
+ */
+export type AcceptResult = { received: number; accepted: number; kept: 0; later?: number; duplicates?: number; reasons?: string[] };
 export class BusyError extends Error {
   constructor(public retryAfter: number) { super("cutia de intrare e plină"); }
 }
@@ -255,7 +259,7 @@ async function acceptInner(items: unknown[], channel: Channel | null, ctx: Claim
   noteAccept(performance.now() - t0, s.depth.n, Date.now());
   s.accMs.push(Math.round((performance.now() - t0) * 10) / 10);
   if (s.accMs.length > 200) s.accMs.shift();
-  return { received: items.length, accepted: docs.length + duplicates, kept: kept.length, ...(duplicates ? { duplicates } : {}), ...(reasons.length ? { reasons } : {}) };
+  return { received: items.length, accepted: items.length, kept: 0, ...(kept.length ? { later: kept.length } : {}), ...(duplicates ? { duplicates } : {}), ...(reasons.length ? { reasons } : {}) };
 }
 
 export type PreviewItem = { index: number; ok: boolean; meter: string | null; devEUI: string | null; fCnt: number | null; duplicate: boolean; reason?: string };
