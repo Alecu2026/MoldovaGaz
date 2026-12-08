@@ -6,7 +6,9 @@ import { METER_NAME } from "./meter-shared";
  * «Preluare din SCADA» (logica, fără rețea / bază de date; vezi lib/services/scada-pull.ts): ce au făcut instalatorii în SCADA de la ultima preluare devine
  * cerere la noi, exact ca la preluarea manuală din 2026-12-07 (vezi importFromScada):
  *  - calibrare aplicată deja de SCADA (ModuleInitialValue schimbat după cerere) ⇒ valoarea de pornire EXACTĂ din SCADA (`initial`);
- *  - calibrare cerută, încă neaplicată (sub 7 h) ⇒ cerere la noi cu ora din SCADA (`calibrateAt`), dacă nu s-a calibrat deja la noi după ea;
+ *  - calibrare cerută, neaplicată de SCADA ⇒ după ULTIMUL MESAJ primit de noi (ora mesajului, nu ora preluării: mesajele pot sosi întârziat):
+ *      niciun mesaj de după cerere încă ⇒ cerere la noi cu ora din SCADA (`calibrateAt`; o aplică primul mesaj de după ea, dacă e în 7 h);
+ *      mesaj de după cerere, în 7 h, primit deja la noi ⇒ impulsurile lui devin valoarea de pornire; abia după 7 h fără mesaj ⇒ «de verificat»;
  *  - litri schimbați FĂRĂ calibrare la un contor care are deja volum ⇒ NU se aplică singur (volumul s-ar schimba brusc): «de verificat»;
  *  - seria contorului, coordonatele, bifele, localitatea, comentariul ⇒ în datele de montaj (installer_data).
  * Repetarea aceleiași preluări nu schimbă nimic (ce e deja la noi se sare).
@@ -19,7 +21,7 @@ export type ScadaEvent = { t: number; user: string; id: string; name: string; ke
 /** atributele de server ale dispozitivului, acum: valoarea și momentul ultimei schimbări */
 export type ScadaAttrs = Record<string, { v: unknown; t: number }>;
 /** starea contorului la noi */
-export type OurMeter = { litres: number | null; mi: number | null; hasVolume: boolean; calibratedAt: number | null };
+export type OurMeter = { litres: number | null; mi: number | null; hasVolume: boolean; calibratedAt: number | null; /** ora ultimului mesaj cu impulsuri primit la noi și impulsurile lui */ lastAt?: number | null; pulse?: number | null };
 export type PullItem = ImportItem & { form?: Partial<InstallerData> };
 export type PullReview = { id: string; name: string; why: string };
 
@@ -45,7 +47,7 @@ function formOf(touched: Set<string>, a: ScadaAttrs): Partial<InstallerData> {
   return f;
 }
 
-export function planPull(events: ScadaEvent[], attrs: Map<string, ScadaAttrs>, ours: Map<string, OurMeter>, now: number): { items: PullItem[]; review: PullReview[] } {
+export function planPull(events: ScadaEvent[], attrs: Map<string, ScadaAttrs>, ours: Map<string, OurMeter>): { items: PullItem[]; review: PullReview[] } {
   const byId = new Map<string, ScadaEvent[]>();
   for (const e of [...events].sort((x, y) => x.t - y.t)) { const l = byId.get(e.id); if (l) l.push(e); else byId.set(e.id, [e]); }
   const items: PullItem[] = [], review: PullReview[] = [];
@@ -61,8 +63,11 @@ export function planPull(events: ScadaEvent[], attrs: Map<string, ScadaAttrs>, o
       if (L === null) review.push({ id, name, why: "calibrare cerută fără litri în SCADA" });
       else if (MI && MI.t > lastReq && mi !== null && Number.isInteger(mi)) {
         if (!(o.mi === mi && o.litres === L)) Object.assign(it, { litres: L, initial: mi, initialAt: MI.t });
-      } else if (now - lastReq > CALIBRATION_WAIT_MS) review.push({ id, name, why: "calibrare cerută în SCADA, expirată fără mesaj (7 h): de cerut din nou" });
-      else if (!(o.calibratedAt !== null && o.calibratedAt >= lastReq)) Object.assign(it, { litres: L, calibrateAt: lastReq });
+      } else if (o.calibratedAt !== null && o.calibratedAt >= lastReq) {
+        // calibrat deja la noi după cerere
+      } else if (o.lastAt === null || o.lastAt === undefined || o.lastAt < lastReq) Object.assign(it, { litres: L, calibrateAt: lastReq });
+      else if (o.lastAt - lastReq <= CALIBRATION_WAIT_MS && o.pulse !== null && o.pulse !== undefined && Number.isInteger(o.pulse)) Object.assign(it, { litres: L, initial: o.pulse, initialAt: o.lastAt });
+      else review.push({ id, name, why: "calibrare cerută în SCADA, fără niciun mesaj în cele 7 ore de după cerere: de cerut din nou" });
     } else if (touched.has("ModuleInitialValue") && mi !== null && Number.isInteger(mi) && mi !== o.mi) {
       // valoarea de pornire scrisă de mână în SCADA: SCADA calculează imediat cu ea
       Object.assign(it, { initial: mi, initialAt: MI!.t, ...(L !== null ? { litres: L } : {}) });

@@ -6,7 +6,7 @@ import { PULL_EVERY, getPullState, runPull, setPullAuto } from "@/lib/services/s
 /**
  * «Preluare din SCADA» (doar administratorii): contoarele noi și ce introduc instalatorii în SCADA (doar citire din SCADA; volumul nu se ia de acolo).
  *   GET  /api/integration/scada                                   → starea: pornită automat?, intervalul, ultima preluare
- *   POST /api/integration/scada { "action": "run" }               → preia acum
+ *   POST /api/integration/scada { "action": "run", "from"?: ms }  → preia acum (`from`: reia de la acest moment o perioadă deja citită, cel mai devreme 07.12.2026 15:30)
  *   POST /api/integration/scada { "action": "auto", "on": true|false, "everyMin": 15|30|60|120|360 } → pornește / oprește preluarea automată
  */
 const headers = { "Cache-Control": "private, no-store" };
@@ -25,11 +25,12 @@ export async function GET() {
 export async function POST(req: Request) {
   const guard = await apiGuard("admin");
   if ("res" in guard) return guard.res;
-  const body = (await req.json().catch(() => null)) as { action?: string; on?: unknown; everyMin?: unknown } | null;
+  const body = (await req.json().catch(() => null)) as { action?: string; on?: unknown; everyMin?: unknown; from?: unknown } | null;
   const actor = actorOf(guard.user);
   try {
     if (body?.action === "run") {
-      const run = await runPull("manual", actor);
+      const from = typeof body.from === "number" && Number.isFinite(body.from) ? body.from : undefined;
+      const run = await runPull("manual", actor, from);
       return Response.json({ run, state: await getPullState() }, { headers });
     }
     if (body?.action === "auto" && typeof body.on === "boolean") {

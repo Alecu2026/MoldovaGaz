@@ -154,15 +154,18 @@ export async function importFromScada<T extends ImportItem & { form?: Patch }>(i
   for (const it of items) {
     if (!known.has(it.id)) { skipped.push({ id: it.id, name: it.name, why: "contorul nu există la noi" }); continue; }
     const d = ours.get(it.id);
-    // la fel de nou = preluat deja (aceeași modificare din SCADA); mai nou = introdus între timp la noi: nu se calcă
-    if (d?.updatedAt && d.updatedAt.getTime() >= it.at) { skipped.push({ id: it.id, name: it.name, why: d.updatedAt.getTime() === it.at && String(d.by ?? "").endsWith("(SCADA)") ? "preluat deja" : `modificat mai nou la noi (${d.by ?? "?"})` }); continue; }
-    if (it.litres !== undefined || it.initial !== undefined || it.calibrateAt !== undefined) {
+    // mai nou = introdus între timp la noi: nu se calcă nimic. La fel de nou = aceeași modificare din SCADA, preluată deja: formularul nu se rescrie,
+    // dar calibrarea se mai poate cere (o preluare repetată cu reguli noi; planPull nu o cere din nou dacă s-a aplicat)
+    const same = !!d?.updatedAt && d.updatedAt.getTime() === it.at && String(d.by ?? "").endsWith("(SCADA)");
+    const hasSetting = it.litres !== undefined || it.initial !== undefined || it.calibrateAt !== undefined;
+    if (d?.updatedAt && d.updatedAt.getTime() >= it.at && !(same && hasSetting)) { skipped.push({ id: it.id, name: it.name, why: same ? "preluat deja" : `modificat mai nou la noi (${d.by ?? "?"})` }); continue; }
+    if (hasSetting) {
       const set = { ...(it.litres !== undefined ? { litres: it.litres } : {}), ...(it.initial !== undefined ? { initial: it.initial, initialAt: it.initialAt } : {}), ...(it.calibrateAt !== undefined ? { calibrateAt: it.calibrateAt } : {}), at: now };
       const unset = it.initial !== undefined ? { calibrateAt: "" } : it.calibrateAt !== undefined ? { initial: "", initialAt: "" } : {};
       settingOps.push({ updateOne: { filter: { _id: it.id }, update: { $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}) }, upsert: true } });
     }
     const data = { ...(it.form ?? {}), ...(it.contorNr !== undefined ? { ContorNr: it.contorNr } : {}), ...(it.litres !== undefined ? { Instalation_Litres: it.litres } : {}) };
-    dataOps.push({ updateOne: { filter: { _id: it.id }, update: { $set: { ...data, updatedAt: new Date(it.at), by: `${it.by} (SCADA)` } }, upsert: true } });
+    if (!same) dataOps.push({ updateOne: { filter: { _id: it.id }, update: { $set: { ...data, updatedAt: new Date(it.at), by: `${it.by} (SCADA)` } }, upsert: true } });
     applied.push(it);
   }
   if (settingOps.length) await db.collection<MeterSetting>(SETTINGS_COLLECTION).bulkWrite(settingOps as never, { ordered: false });

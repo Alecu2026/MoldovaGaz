@@ -826,12 +826,17 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
   {
     const pm = (value: number, fCnt: number) => U(up({ fCnt }, [{ cmd: 24, ieType: "CurrentDataMul", values: [{ channel: 0, value }] }]));
     const at = NOW + 60_000, now = new Date(at);
+    const MT = Date.parse("2026-11-23T21:18:57.442Z"); // ora mesajelor de test (decodeTime)
     const cal = mergeDerive(v1, v1._id, pm(345518, 101), now, { _id: v1._id, litres: 2000, calibrateAt: at - 3_600_000, at });
     check("calibrare: impulsurile mesajului devin ModuleInitialValue, volumul = litrii de pe cadran, «Data calibrării» = momentul mesajului, cererea se consumă", cal.doc.s.v === 2 && cal.doc.attrs.ModuleInitialValue === 345518 && cal.doc.attrs.Instalation_Litres === 2000 && cal.doc.s.il === 2000 && cal.doc.s.cl === cal.doc.tel.Volume_m3_Total.t && cal.used?.calibration === true && cal.used.litres === true && cal.calibratedAt === cal.doc.s.cl, JSON.stringify({ v: cal.doc.s.v, cl: cal.doc.s.cl, a: cal.doc.attrs.ModuleInitialValue, u: cal.used }));
     const nxt = mergeDerive(cal.doc, v1._id, pm(345528, 102), new Date(at + 1000));
     check("calibrare: următorul mesaj numără de la noua valoare de pornire și o păstrează", nxt.doc.s.v === 2.1 && nxt.doc.s.cl === cal.doc.s.cl && nxt.used === undefined, JSON.stringify({ v: nxt.doc.s.v, cl: nxt.doc.s.cl }));
-    const late = mergeDerive(v1, v1._id, pm(345518, 101), now, { _id: v1._id, calibrateAt: at - CALIBRATION_WAIT_MS - 1, at });
+    const late = mergeDerive(v1, v1._id, pm(345518, 101), now, { _id: v1._id, calibrateAt: MT - CALIBRATION_WAIT_MS - 1, at });
     check("calibrare: cererea mai veche de 7 ore expiră (ModuleInitialValue rămâne)", late.doc.attrs.ModuleInitialValue === v1.attrs.ModuleInitialValue && late.used?.calibration === true && late.calibratedAt === undefined && late.doc.s.v === 8612.199);
+    // mesaje întârziate (coada expeditorului): se judecă după ora MESAJULUI, nu după ora sosirii
+    const before = mergeDerive(v1, v1._id, pm(345518, 101), new Date(MT + 10 * 3_600_000), { _id: v1._id, calibrateAt: MT + 60_000, at });
+    const lateArr = mergeDerive(v1, v1._id, pm(345518, 101), new Date(MT + 10 * 3_600_000), { _id: v1._id, calibrateAt: MT - 3_600_000, at });
+    check("calibrare: un mesaj de DINAINTEA cererii (sosit întârziat) n-o consumă; unul de după ea, sosit chiar și peste 7 h, o aplică (ca în SCADA)", before.used?.calibration === false && before.calibratedAt === undefined && lateArr.calibratedAt === MT && lateArr.doc.attrs.ModuleInitialValue === 345518, JSON.stringify({ b: before.used, l: lateArr.calibratedAt }));
     const wait = mergeDerive(v1, v1._id, { ...pm(345518, 101), pulse: null }, now, { _id: v1._id, calibrateAt: at, at });
     check("calibrare: un mesaj fără contor de impulsuri nu o consumă", wait.used?.calibration === false && wait.doc.attrs.ModuleInitialValue === v1.attrs.ModuleInitialValue);
     const dayOf = { ...v1, tel: { ...v1.tel, dailyConsumption: { t: Date.UTC(new Date(NOW).getUTCFullYear(), new Date(NOW).getUTCMonth(), new Date(NOW).getUTCDate()), v: "30" } } };
@@ -840,7 +845,7 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
     // atribute care nu se potrivesc cu volumul știut: cazul contorului cu 89 L introduși, dar necalibrat
     const wrong = (inst: number) => mergeDerive({ ...v1, attrs: { ...v1.attrs, Instalation_Litres: inst } }, v1._id, pm(345518, 101), now);
     check("protecție: atribute care ar face volumul să scadă sau să sară peste 100 m³ nu se aplică; consumul real mare (explicat de impulsuri) se aplică", wrong(89).held === true && wrong(89).doc.s.v === 8612.099 && wrong(5157149 + 200_000).held === true && !wrong(5157149 + 50_000).held && mergeDerive(v1, v1._id, pm(345508 + 40_000, 101), now).doc.s.v === 9012.099, JSON.stringify([wrong(89).doc.s.v, wrong(5157149 + 200_000).doc.s.v]));
-    const fix = mergeDerive({ ...v1, attrs: { ...v1.attrs, Instalation_Litres: 89 } }, v1._id, pm(345518, 101), now, { _id: v1._id, litres: 89, calibrateAt: now.getTime(), at: 1 });
+    const fix = mergeDerive({ ...v1, attrs: { ...v1.attrs, Instalation_Litres: 89 } }, v1._id, pm(345518, 101), now, { _id: v1._id, litres: 89, calibrateAt: MT, at: 1 });
     // calibrare făcută deja în SCADA (preluată o dată): valoarea de pornire de acolo se pune întocmai, nu impulsurile mesajului
     const scadaAt = at - 2 * 3_600_000;
     const pre = mergeDerive({ ...v1, attrs: { ...v1.attrs, Instalation_Litres: 89 } }, v1._id, pm(345530, 101), now, { _id: v1._id, litres: 89, initial: 345518, initialAt: scadaAt, at: 1 });
@@ -848,7 +853,7 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
       pre.doc.s.v === 0.209 && !pre.held && pre.doc.attrs.ModuleInitialValue === 345518 && pre.doc.s.cl === scadaAt && pre.used?.calibration === true && pre.used.litres === true && pre.calibratedAt === scadaAt, JSON.stringify({ v: pre.doc.s.v, cl: pre.doc.s.cl, u: pre.used, h: pre.held }));
     const preOld = mergeDerive(v1, v1._id, pm(345510, 101), now, { _id: v1._id, litres: 89, initial: 345518, initialAt: scadaAt, at: 1 });
     check("calibrare din SCADA: un mesaj cu mai puține impulsuri decât valoarea de pornire n-o consumă și nu strică volumul", preOld.used?.calibration === false && preOld.doc.attrs.ModuleInitialValue === v1.attrs.ModuleInitialValue);
-    const preCal = mergeDerive(v1, v1._id, pm(345540, 101), now, { _id: v1._id, litres: 89, initial: 345518, initialAt: scadaAt, calibrateAt: at, at: 1 });
+    const preCal = mergeDerive(v1, v1._id, pm(345540, 101), now, { _id: v1._id, litres: 89, initial: 345518, initialAt: scadaAt, calibrateAt: MT, at: 1 });
     // preluarea datelor de montaj din SCADA: doar date valide, recente, fără calibrare făcută ȘI cerută deodată
     const ID = "fbc39230-6895-11f1-b6fa-bf4e767a1db8", TI = NOW - 3_600_000;
     const ci = (it: object) => cleanImport({ items: [{ id: ID, by: "x@scada.md", at: TI, ...it }] }, NOW);
@@ -877,13 +882,19 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
         [C, at({ Instalation_Litres: ["75", T0] })], [D, at({ Instalation_Litres: ["30", T0] })], [E, at({ Instalation_Litres: ["10", NOW - 8 * H] })],
         [F, at({ Instalation_Litres: ["50", T0], latitude: ["46.88", T0], Aragaz: ["true", T0] })],
       ]);
-      const ours = new Map<string, OurMeter>([[A, our({ litres: 10, mi: 0 })], [B, our({})], [C, our({ litres: 4845000 })], [D, our({ hasVolume: false })], [E, our({})], [F, our({ calibratedAt: T0 + 60_000 })]]);
-      const p = planPull(events, attrs, ours, NOW), get = (id: string) => p.items.find((x) => x.id === id);
+      const ours = new Map<string, OurMeter>([[A, our({ litres: 10, mi: 0 })], [B, our({})], [C, our({ litres: 4845000 })], [D, our({ hasVolume: false })], [E, our({ lastAt: NOW, pulse: 7 })], [F, our({ calibratedAt: T0 + 60_000 })]]);
+      const p = planPull(events, attrs, ours), get = (id: string) => p.items.find((x) => x.id === id);
       check("preluare automată din SCADA: calibrat în SCADA ⇒ valoarea exactă; cerut ⇒ cerere cu ora din SCADA; seria curățată", get(A)?.initial === 5976 && get(A)?.initialAt === T0 + 1000 && get(A)?.litres === 89 && get(A)?.form?.ContorNr === "45118065"
         && get(B)?.calibrateAt === T0 && get(B)?.litres === 120 && get(B)?.initial === undefined);
-      check("preluare automată din SCADA: litri fără calibrare la un contor cu volum ⇒ «de verificat», nu se aplică; fără volum ⇒ se aplică; cerere expirată ⇒ «de verificat»", !get(C) && p.review.some((r) => r.id === C) && get(D)?.litres === 30 && !get(E) && p.review.some((r) => r.id === E && /expirat/.test(r.why)));
+      check("preluare automată din SCADA: litri fără calibrare la un contor cu volum ⇒ «de verificat», nu se aplică; fără volum ⇒ se aplică; cerere expirată ⇒ «de verificat»", !get(C) && p.review.some((r) => r.id === C) && get(D)?.litres === 30 && !get(E) && p.review.some((r) => r.id === E && /7 ore/.test(r.why)));
       check("preluare automată din SCADA: calibrat deja la noi după cerere ⇒ nu se mai cere; restul formularului (coordonate, bife) se preia", get(F)?.calibrateAt === undefined && get(F)?.form?.latitude === 46.88 && get(F)?.form?.Aragaz === true);
-      const again = planPull(events, attrs, new Map([[A, our({ litres: 89, mi: 5976 })]]), NOW);
+      // cerere neaplicată de SCADA, judecată după ULTIMUL MESAJ de la noi: încă niciun mesaj după cerere ⇒ se cere (chiar dacă au trecut 7 h de atunci; mesajele pot sosi întârziat);
+      // un mesaj de după cerere, în 7 h, primit deja ⇒ impulsurile lui sunt valoarea de pornire
+      const oldReq = [ev(E, NOW - 9 * H, { Instalation_Litres: "10", ModuleWriteInitial: true })], oldAttrs = new Map([[E, at({ Instalation_Litres: ["10", NOW - 9 * H] })]]);
+      const waitMsg = planPull(oldReq, oldAttrs, new Map([[E, our({ lastAt: NOW - 10 * H, pulse: 3 })]])).items[0];
+      const gotMsg = planPull(oldReq, oldAttrs, new Map([[E, our({ lastAt: NOW - 8 * H, pulse: 4 })]])).items[0];
+      check("preluare automată din SCADA: cerere neaplicată ⇒ după ultimul mesaj de la noi (fără mesaj după ea ⇒ se cere; mesaj în 7 h ⇒ impulsurile lui)", waitMsg?.calibrateAt === NOW - 9 * H && gotMsg?.initial === 4 && gotMsg.initialAt === NOW - 8 * H && gotMsg.litres === 10);
+      const again = planPull(events, attrs, new Map([[A, our({ litres: 89, mi: 5976 })]]));
       check("preluare automată din SCADA: repetată după aplicare nu mai cere nimic (doar formularul, pe care importul îl sare ca «preluat deja»)", again.items.length === 1 && again.items[0].initial === undefined && again.items[0].litres === undefined);
       const nm = newMeterMsg({ id: "eb1890f0-f2ee-11f1-84a6-abb1f8a79a29", name: "S3010_60009496_2606", type: "Ialoveni_Gas_Meter_DP", customerId: "13814000-1dd2-11b2-8080-808080808080", createdTime: NOW, label: null }, at({ devEUI: ["663428A9504C6CD1", NOW] }));
       check("contor nou din SCADA: id-ul din SCADA, devEUI mic, fără client «gol»; altceva decât un contor de gaz nu se creează", nm?.id === "eb1890f0-f2ee-11f1-84a6-abb1f8a79a29" && nm.eui === "663428a9504c6cd1" && nm.tb.customerId === null

@@ -273,8 +273,12 @@ export function mergeDerive(existing: MeterDocIng | null, id: string, msg: Integ
   const before = existing?.tel.Volume_m3_Total;
   const pulse = msg.pulse && !(before && msg.pulse.t < before.t) ? msg.pulse : null; // o citire mai veche decât cea cunoscută nu se aplică
   if (set?.litres !== undefined) attrs.Instalation_Litres = String(set.litres);
-  const expired = set?.calibrateAt !== undefined && now.getTime() - set.calibrateAt > CALIBRATION_WAIT_MS;
-  const calibration = set?.calibrateAt !== undefined && !expired && pulse ? pulse : null;
+  // cererea de calibrare se judecă după ORA MESAJULUI (decodeTime), nu după ora sosirii: un mesaj întârziat (coada unui expeditor) de dinaintea cererii nu o consumă,
+  // iar cel de după ea o aplică, ca în SCADA (primul mesaj după cerere, cel mult 7 h după ea)
+  const reqAt = set?.calibrateAt;
+  const msgAt = pulse?.t ?? (Math.max(0, ...Object.values(msg.tel).map((e) => e.t).filter((t) => Number.isFinite(t))) || now.getTime());
+  const expired = reqAt !== undefined && msgAt - reqAt > CALIBRATION_WAIT_MS;
+  const calibration = reqAt !== undefined && !expired && pulse && pulse.t >= reqAt ? pulse : null;
   if (calibration) {
     attrs.ModuleInitialValue = String(calibration.v);
     attrs.Data_Calibrarii = String(calibration.t);

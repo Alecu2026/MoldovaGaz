@@ -115,7 +115,7 @@ function describe(it: PullItem): string {
 }
 
 /** O preluare. `actor` = cine a pornit-o (null = automat). Aruncă doar dacă alta e în curs; erorile SCADA intră în rezultat. */
-export async function runPull(trigger: "auto" | "manual", actor: AuditActor | null): Promise<PullRun> {
+export async function runPull(trigger: "auto" | "manual", actor: AuditActor | null, fromOverride?: number): Promise<PullRun> {
   const m = mem();
   if (m.running) throw Object.assign(new Error("O preluare e deja în curs."), { busy: true });
   const now = Date.now();
@@ -125,7 +125,8 @@ export async function runPull(trigger: "auto" | "manual", actor: AuditActor | nu
   const leased = await st.findOneAndUpdate({ _id: "state", $or: [{ lease: { $exists: false } }, { lease: { $lt: now } }] }, { $set: { lease: now + LEASE_MS } }, { returnDocument: "after" });
   if (!leased) throw Object.assign(new Error("O preluare e deja în curs."), { busy: true });
   m.running = true;
-  const from = leased.cursor ?? FIRST_FROM, devFrom = leased.devCursor ?? FIRST_FROM, to = now;
+  // `fromOverride`: reia o perioadă deja citită (de ex. după o schimbare de reguli); repetarea nu strică nimic
+  const from = fromOverride !== undefined ? Math.max(FIRST_FROM, Math.min(now - 60_000, fromOverride)) : leased.cursor ?? FIRST_FROM, devFrom = leased.devCursor ?? FIRST_FROM, to = now;
   const run: PullRun = { at: now, ms: 0, trigger, by: actor?.name ?? "automat", from, to, events: 0, devices: 0, newMeters: [], applied: 0, appliedList: [], review: [], newerHere: 0 };
   let nextDev = devFrom;
   try {
@@ -164,12 +165,14 @@ export async function runPull(trigger: "auto" | "manual", actor: AuditActor | nu
     if (ids.length) {
       const [attrs, docs] = await Promise.all([
         scadaAttrs(ids, PULL_KEYS),
-        meters.find({ _id: { $in: ids } } as never, { projection: { _id: 1, "attrs.Instalation_Litres": 1, "attrs.ModuleInitialValue": 1, "attrs.Data_Calibrarii": 1, "tel.Volume_m3_Total": 1 } }).toArray(),
+        meters.find({ _id: { $in: ids } } as never, { projection: { _id: 1, "attrs.Instalation_Litres": 1, "attrs.ModuleInitialValue": 1, "attrs.Data_Calibrarii": 1, "attrs.c_couterPulse": 1, "tel.Volume_m3_Total": 1, "tel.Volume_Liters": 1 } }).toArray(),
       ]);
       const ours = new Map<string, OurMeter>(docs.map((d) => [String(d._id), {
         litres: nOf(d.attrs?.Instalation_Litres), mi: nOf(d.attrs?.ModuleInitialValue), hasVolume: !!d.tel?.Volume_m3_Total, calibratedAt: nOf(d.attrs?.Data_Calibrarii),
+        // ultimul mesaj cu impulsuri: Volume_Liters = impulsuri × 10, cu ora mesajului
+        lastAt: d.tel?.Volume_Liters?.t ?? null, pulse: d.tel?.Volume_Liters ? nOf(d.tel.Volume_Liters.v)! / 10 : nOf(d.attrs?.c_couterPulse),
       }]));
-      const plan = planPull(events, attrs, ours, now);
+      const plan = planPull(events, attrs, ours);
       run.review.push(...plan.review);
       const r = await importFromScada(plan.items, now);
       run.applied = r.applied.length;
