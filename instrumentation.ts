@@ -7,6 +7,9 @@ export async function register() {
   // „Consum nemăsurat”: lista profilurilor se încarcă acum, nu la prima cerere a unui utilizator
   const { warmNights } = await import("./lib/services/night-dataset");
   warmNights();
+  // «Preluare din SCADA»: rularea automată (doar dacă un administrator a pornit-o din pagina Integrare)
+  const { startScadaPull } = await import("./lib/services/scada-pull");
+  startScadaPull();
   if (!(process.env.INTEGRATION_TOKEN ?? "").trim()) return; // integrarea nu e activată: nimic de pornit
   const { startIntegrationWorker } = await import("./lib/services/integration");
   startIntegrationWorker();

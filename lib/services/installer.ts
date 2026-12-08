@@ -144,23 +144,24 @@ export async function saveFields(id: string, body: unknown, by: string): Promise
  * Preluarea datelor de montaj din SCADA (vezi cleanImport): cererea pe contor (`meter_settings`, aplicată de următorul mesaj, ca orice cerere de la instalator) și
  * datele din formular (`installer_data`: ContorNr, Instalation_Litres, cine și când). Ce a introdus între timp un instalator direct la noi (mai nou) NU se suprascrie.
  */
-export async function importFromScada(items: ImportItem[], now = Date.now()): Promise<{ applied: ImportItem[]; skipped: { id: string; name?: string; why: string }[] }> {
+export async function importFromScada<T extends ImportItem & { form?: Patch }>(items: T[], now = Date.now()): Promise<{ applied: T[]; skipped: { id: string; name?: string; why: string }[] }> {
   const db = await getDb();
   const ids = items.map((x) => x.id);
   const known = new Set((await db.collection(COLLECTIONS.meters).find({ _id: { $in: ids } } as never, { projection: { _id: 1 } }).toArray()).map((d) => String(d._id)));
   const ours = new Map((await db.collection<DataDoc>(DATA_COLLECTION).find({ _id: { $in: ids } }, { projection: { updatedAt: 1, by: 1 } }).toArray()).map((d) => [d._id, d]));
-  const applied: ImportItem[] = [], skipped: { id: string; name?: string; why: string }[] = [];
+  const applied: T[] = [], skipped: { id: string; name?: string; why: string }[] = [];
   const settingOps: object[] = [], dataOps: object[] = [];
   for (const it of items) {
     if (!known.has(it.id)) { skipped.push({ id: it.id, name: it.name, why: "contorul nu există la noi" }); continue; }
     const d = ours.get(it.id);
-    if (d?.updatedAt && d.updatedAt.getTime() > it.at) { skipped.push({ id: it.id, name: it.name, why: `modificat mai nou la noi (${d.by ?? "?"})` }); continue; }
+    // la fel de nou = preluat deja (aceeași modificare din SCADA); mai nou = introdus între timp la noi: nu se calcă
+    if (d?.updatedAt && d.updatedAt.getTime() >= it.at) { skipped.push({ id: it.id, name: it.name, why: d.updatedAt.getTime() === it.at && String(d.by ?? "").endsWith("(SCADA)") ? "preluat deja" : `modificat mai nou la noi (${d.by ?? "?"})` }); continue; }
     if (it.litres !== undefined || it.initial !== undefined || it.calibrateAt !== undefined) {
       const set = { ...(it.litres !== undefined ? { litres: it.litres } : {}), ...(it.initial !== undefined ? { initial: it.initial, initialAt: it.initialAt } : {}), ...(it.calibrateAt !== undefined ? { calibrateAt: it.calibrateAt } : {}), at: now };
       const unset = it.initial !== undefined ? { calibrateAt: "" } : it.calibrateAt !== undefined ? { initial: "", initialAt: "" } : {};
       settingOps.push({ updateOne: { filter: { _id: it.id }, update: { $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}) }, upsert: true } });
     }
-    const data = { ...(it.contorNr !== undefined ? { ContorNr: it.contorNr } : {}), ...(it.litres !== undefined ? { Instalation_Litres: it.litres } : {}) };
+    const data = { ...(it.form ?? {}), ...(it.contorNr !== undefined ? { ContorNr: it.contorNr } : {}), ...(it.litres !== undefined ? { Instalation_Litres: it.litres } : {}) };
     dataOps.push({ updateOne: { filter: { _id: it.id }, update: { $set: { ...data, updatedAt: new Date(it.at), by: `${it.by} (SCADA)` } }, upsert: true } });
     applied.push(it);
   }

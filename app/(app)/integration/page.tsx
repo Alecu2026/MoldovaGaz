@@ -16,5 +16,5 @@ export default function Page() {
 
 async function Gate() {
   const user = await requirePage("integration");
-  return <IntegrationPanel can={canOf(user, "integration")} />;
+  return <IntegrationPanel can={canOf(user, "integration")} admin={user.admin} />;
 }

@@ -38,7 +38,10 @@ export default function Board({ id, items }: { id: string; items: BoardItem[] })
         if (!v) return;
         const known = new Set(ids);
         const o = Array.isArray(v.order) ? (v.order as unknown[]).filter((x): x is string => typeof x === "string" && known.has(x)) : [];
-        setOrder([...o, ...ids.filter((x) => !o.includes(x))]);
+        // o casetă nouă (necunoscută în aranjarea reținută) apare la locul ei implicit, nu la sfârșit
+        const merged = [...o];
+        ids.forEach((x, i) => { if (!merged.includes(x)) merged.splice(Math.min(i, merged.length), 0, x); });
+        setOrder(merged);
         if (Array.isArray(v.hidden)) setHidden((v.hidden as unknown[]).filter((x): x is string => typeof x === "string" && known.has(x)));
       } catch { /* fără aranjare reținută */ }
     }, 0);

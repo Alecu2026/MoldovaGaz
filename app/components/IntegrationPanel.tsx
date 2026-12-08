@@ -9,6 +9,7 @@ import KeptBrowser from "./KeptBrowser";
 import SeenBrowser from "./SeenBrowser";
 import ChannelsWidget from "./ChannelsWidget";
 import LossDiagnostics from "./LossDiagnostics";
+import ScadaPullWidget from "./ScadaPullWidget";
 import ExpandButton, { useExpand } from "./Expand";
 import Board from "./Board";
 import Widget from "./Widget";
@@ -35,8 +36,8 @@ const SAMPLE = `{
  * Integrare: starea API-ului `POST /api/integration` (mesaje primite direct de la LoRaWAN / antene). Se actualizează la 2 secunde. „Verifică un mesaj” îl validează
  * și arată rezumatul derivat, FĂRĂ să-l salveze. Nu afișează tokenul și nici conținutul mesajelor primite.
  */
-/** `can` = ce are voie utilizatorul pe această pagină: Editare = reia datele păstrate; Ștergere = curăță datele păstrate și resetează contoarele (butoanele care n-ar merge nu apar). */
-export default function IntegrationPanel({ can }: { can: Can }) {
+/** `can` = ce are voie utilizatorul pe această pagină: Editare = reia datele păstrate; Ștergere = curăță datele păstrate și resetează contoarele (butoanele care n-ar merge nu apar). `admin` = vede «Preluare din SCADA». */
+export default function IntegrationPanel({ can, admin = false }: { can: Can; admin?: boolean }) {
   const [s, setS] = useState<IntegrationStats | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [origin, setOrigin] = useState("https://<server>");
@@ -151,6 +152,7 @@ export default function IntegrationPanel({ can }: { can: Can }) {
       <Board
         id="integration"
         items={[
+          ...(admin ? [{ id: "scadapull", title: "Preluare din SCADA", node: <ScadaPullWidget key="scadapull" /> }] : []),
           { id: "help", title: "Instrucțiuni de trimitere", node: (
             <Widget key="help" id="help" defaultH={0} minH={140} ariaLabel="Cum se trimite">
               <header className="card-h">
