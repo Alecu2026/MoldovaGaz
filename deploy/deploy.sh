@@ -35,6 +35,18 @@ start_or_reload() {
   if ! pm2 describe "$NAME-alerts" >/dev/null 2>&1; then
     pm2 start ecosystem.config.js --only "$NAME-alerts" --update-env
   fi
+  # Orarul (cron_restart) fiecărei aplicații periodice trebuie să fie cel din ecosystem.config.js. pm2 le-a încurcat (raportul și alertele porneau în fiecare minut):
+  # dacă diferă, aplicația se recreează cu orarul corect. Orarele se scriu în jurnal, ca să se vadă fără acces root. «|| true»: o citire eșuată nu oprește deploy-ul.
+  for app in "$NAME-sync" "$NAME-report" "$NAME-alerts"; do
+    want=$(node -e 'const a=require("./ecosystem.config.js").apps.find((x)=>x.name===process.argv[1]);process.stdout.write((a&&a.cron_restart)||"")' "$app" || true)
+    have=$(pm2 jlist 2>/dev/null | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{try{const p=JSON.parse(s).find((x)=>x.name===process.argv[1]);process.stdout.write((p&&p.pm2_env.cron_restart)||"")}catch{}})' "$app" || true)
+    echo "orar $app: pm2 «$have», ecosystem «$want»"
+    if [ -n "$want" ] && [ -n "$have" ] && [ "$have" != "$want" ]; then
+      echo "orar greșit la $app → îl recreez"
+      pm2 delete "$app" >/dev/null 2>&1 || true
+      pm2 start ecosystem.config.js --only "$app" --update-env
+    fi
+  done
   # curățenie: aplicația «<nume>-msgs» (numărarea mesajelor pe zi) a fost scoasă; dacă a rămas pornită de la un deploy anterior, se șterge (nu mai are script)
   pm2 delete "$NAME-msgs" >/dev/null 2>&1 || true
   # fără SCADA: procesele care aduceau antenele și pozele de acolo se opresc (ce s-a copiat rămâne la noi)
