@@ -1,8 +1,9 @@
 /**
  * Ecranul instalatorului — varianta noastră a aplicației din SCADA pe care o folosesc instalatorii (dashboardul „<Filială>_Gaz_App”, starea „<Filială>_Gaz_Meter_App”):
  * aceleași widgeturi, câmpuri, butoane, culori și mesaje, dar datele introduse se salvează DOAR în baza noastră (colecția `installer_data`), nu în SCADA.
- * Partea comună client + server (fără importuri de server).
+ * Partea comună client + server (fără importuri de server; doar tipuri).
  */
+import type { StuckKind } from "./volume-check";
 
 /** Câmpurile formularului „Meter Update” (aceleași chei ca atributele din SCADA). `ModuleWriteInitial` = „Module Calibration”, `locationModule` = „Localitate”. */
 export type InstallerData = {
@@ -21,7 +22,20 @@ export type InstallerRecord = InstallerData & {
   id: string; name: string; lastActivityTime: number | null; hasPhoto: boolean; photoSource: "installer" | "scada" | null; updatedAt: number | null; by: string | null;
   /** valorile din lista „Localitate” (după filiala contorului) */
   options: string[];
+  /** contorul transmite, dar volumul total nu se mai actualizează (vezi lib/volume-check.ts): motivul, de când și valorile; lipsește = volumul e la zi */
+  volStuck?: { kind: StuckKind; since: number | null; known: number | null; formula: number | null; /** litri / calibrare introduși, care se aplică la următorul mesaj */ pending: boolean };
+  /** alte contoare cu același devEUI: mesajele modulului ajung la unul singur */
+  dupWith?: string[];
 };
+
+/** De ce nu se mai actualizează volumul (aceeași regulă ca la aplicarea mesajelor): în formularul instalatorului și în lista «Volume de verificat». */
+export const STUCK_WHY: Record<StuckKind, string> = {
+  fara_litri: "Lipsesc litrii de instalare (Instalation Litres): volumul nu se poate calcula.",
+  scade: "Litrii de instalare și valoarea de pornire a modulului ar da un volum mai mic decât cel știut, deci volumul stă pe loc.",
+  salt: "Litrii de instalare și valoarea de pornire a modulului ar da un salt de peste 100 m³ pe care consumul nu-l explică, deci volumul stă pe loc.",
+};
+/** Ce are de făcut instalatorul când volumul stă. */
+export const STUCK_FIX = "Citește indexul de pe contor, scrie-l la Instalation Litres, bifează Module Calibration și salvează.";
 export type InstallerRow = {
   id: string; name: string; lastActivityTime: number | null; Volume_m3_Total: number | null; Instalation_Litres: number | null; Volume_Liters: number | null; ModuleInitialValue: number | null;
 };

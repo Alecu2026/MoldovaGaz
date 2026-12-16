@@ -147,16 +147,21 @@ export const isStaleFcnt = (incoming: number | null | undefined, known: number |
   incoming !== null && incoming !== undefined && known !== null && known !== undefined && Number.isFinite(known) && incoming < known && known - incoming < 30_000;
 
 /**
- * Un uplink e „vechi” (reluare / retransmitere) doar dacă: are fCnt mai mic decât cel cunoscut (aceeași sesiune), NU aduce mai multe impulsuri decât cele cunoscute
- * (altfel contorul e în viață, chiar dacă și-a repornit contorul de cadre) și valoarea cunoscută nu e mai veche de 48 h (după două zile fără cadre mai noi, un fCnt mai mic
- * înseamnă o repornire a contorului, nu o reluare — nu blocăm un contor).
+ * Un uplink e „vechi” (reluare / retransmitere întârziată) doar dacă: are fCnt mai mic decât cel cunoscut (aceeași sesiune), ora lui (decodeTime) NU e mai nouă decât a celui
+ * cunoscut și NU aduce mai multe impulsuri decât cele cunoscute. O reluare își păstrează ora (veche), deci rămâne recunoscută.
+ * Un fCnt mai mic cu oră MAI NOUĂ se acceptă: modulul și-a repornit contorul de cadre (reconectare / reactivare la montaj) sau cadrul cunoscut era unul anormal
+ * (ex. un singur fCnt 1588 între 734 și 742). Înainte se aruncau astfel de mesaje până la 48 h: volumul stătea, iar litrii și calibrarea instalatorului expirau nefăcute
+ * (240 de contoare la 2026-12-16). În SCADA regula nu există: acolo se aplică orice mesaj.
  */
 export function isStaleUplink(inc: { fcnt: number | null | undefined; pulse?: number | null; t: number }, known: { fcnt: number; t: number; pulse: number | null }): boolean {
   if (!isStaleFcnt(inc.fcnt, known.fcnt)) return false;
-  if (inc.t - known.t > 48 * 3_600_000) return false;
+  if (inc.t > known.t) return false;
   if (inc.pulse !== null && inc.pulse !== undefined && known.pulse !== null && inc.pulse > known.pulse) return false;
   return true;
 }
+
+/** Ora unui mesaj: a impulsurilor, altfel cea mai nouă valoare din telemetrie (0 = necunoscută). */
+const msgTime = (m: IntegrationMsg): number => m.pulse?.t ?? Math.max(0, ...Object.values(m.tel).map((e) => e.t).filter((t) => Number.isFinite(t)));
 
 /** La aceste două contoare regula din SCADA înmulțește Instalation_Litres cu 10 (verificat pe valorile lor). */
 const LITRES_X10 = new Set(["S4154_00316107_2025", "S4154_00315947_2025"]);
@@ -175,6 +180,18 @@ export function litresOf(attrs: Record<string, unknown>, pulse: number, name = "
 
 /** Cu cât poate depăși volumul calculat pe cel știut plus impulsurile noi, înainte să fie socotit o greșeală în atributele contorului (100 m³). */
 const MAX_UNEXPLAINED_L = 100_000;
+
+/**
+ * Protecția volumului (vezi mergeDerive): de ce NU se aplică volumul calculat din atribute, sau null dacă se aplică.
+ * „scade” = ar da un volum mai mic decât cel știut; „salt” = ar crește cu peste 100 m³ mai mult decât impulsurile noi. `counted` = litrii impulsurilor noi.
+ * Aceeași regulă o folosește și lista «Volume de verificat» (lib/volume-check.ts), ca să arate exact contoarele pe care aplicarea le reține.
+ */
+export type VolumeHold = "scade" | "salt";
+export function volumeHold(litres: number, known: number, counted: number): VolumeHold | null {
+  if (litres < known - 0.5) return "scade";
+  if (litres - known - counted > MAX_UNEXPLAINED_L) return "salt";
+  return null;
+}
 /** Cu atâtea impulsuri în urmă poate veni un mesaj (valoarea de la ora întreagă, după una curentă) fără să fie o nepotrivire: 10 m³. */
 const LATE_PULSES = 1000;
 
@@ -233,7 +250,8 @@ export function latestOf(tel: MeterDoc["tel"], attrs: MeterDoc["attrs"]): TbLate
 export function mergeMsgs(a: IntegrationMsg, b: IntegrationMsg): IntegrationMsg {
   // valorile pe ore se păstrează din ambele mesaje, și când al doilea e un cadru mai vechi
   const hrs = a.hrs || b.hrs ? [...(a.hrs ?? []), ...(b.hrs ?? [])] : undefined;
-  if (isStaleFcnt(b.fcnt, a.fcnt) && !(b.pulse && a.pulse && b.pulse.v > a.pulse.v)) return hrs ? { ...a, hrs } : a; // b a sosit după a, dar e un cadru mai vechi
+  // b a sosit după a, dar e un cadru mai vechi (fCnt mai mic și ora lui nu e mai nouă); un fCnt mai mic cu oră mai nouă = contor de cadre repornit, se îmbină normal
+  if (isStaleFcnt(b.fcnt, a.fcnt) && msgTime(b) <= msgTime(a) && !(b.pulse && a.pulse && b.pulse.v > a.pulse.v)) return hrs ? { ...a, hrs } : a;
   const tel = { ...a.tel };
   for (const [k, e] of Object.entries(b.tel)) if (!tel[k] || e.t >= tel[k].t) tel[k] = e;
   // contorul de impulsuri cu momentul cel mai nou
@@ -303,7 +321,7 @@ export function mergeDerive(existing: MeterDocIng | null, id: string, msg: Integ
       const counted = Number.isFinite(prevPulse) ? Math.max(0, pulse.v - prevPulse) * 10 : 0;
       // puțin mai puține impulsuri decât data trecută, iar atributele se potrivesc cu volumul știut: volumul rămâne, dar contorul a citit (nu e «fără date»)
       behind = pulse.v < prevPulse && prevPulse - pulse.v <= LATE_PULSES && Math.abs((litresOf(attrs, prevPulse, name) ?? NaN) - known) <= 0.5;
-      held = !behind && (litres < known - 0.5 || litres - known - counted > MAX_UNEXPLAINED_L);
+      held = !behind && volumeHold(litres, known, counted) !== null;
     }
     // ca în SCADA: litrii numărați de modul (coloana instalatorului) și consumul din diferența lor, și când volumul total nu se poate calcula.
     // O calibrare sau alți litri de instalare schimbă volumul, dar nu sunt gaz consumat.

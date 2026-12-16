@@ -7,20 +7,25 @@ import { getFilter, listMeters } from "@/lib/services/installer";
 
 export const metadata: Metadata = { title: "Instalator" };
 
-export default function Page() {
+type Search = Promise<Record<string, string | string[] | undefined>>;
+
+/** `?q=NUME` deschide direct un contor (de ex. din lista «Volume de verificat» de pe pagina Integrare). */
+export default function Page({ searchParams }: { searchParams: Search }) {
   return (
     <Suspense fallback={<Skeleton />}>
-      <Gate />
+      <Gate searchParams={searchParams} />
     </Suspense>
   );
 }
 
-async function Gate() {
+async function Gate({ searchParams }: { searchParams: Search }) {
   const user = await requirePage("installer");
+  const sp = await searchParams;
+  const q = typeof sp.q === "string" ? sp.q.trim().slice(0, 80) : "";
   // filtrul păstrat și prima pagină a listei, într-un singur drum către baza de date, ca prima pictare să nu aștepte cereri separate
   const filter = await getFilter(user.id).catch(() => "");
-  const list = await listMeters(user, { q: filter.trim(), page: 0, size: 10, sort: "name", dir: 1 }).catch(() => null);
-  return <InstallerApp canHome={can(user, "meters")} canEdit={can(user, "installer", "edit")} initial={{ filter, list }} />;
+  const list = await listMeters(user, { q: (q || filter).trim(), page: 0, size: 10, sort: "name", dir: 1 }).catch(() => null);
+  return <InstallerApp canHome={can(user, "meters")} canEdit={can(user, "installer", "edit")} initial={{ filter, list, ...(q ? { q } : {}) }} />;
 }
 
 /** Cât așteaptă sesiunea și lista: bara verde de sus apare imediat (aceeași ca în aplicație), restul se umple după. */

@@ -53,6 +53,8 @@ async function ensureIndexes(db: Db) {
     // contoare: delta după updatedAt, capul listei după ultima citire
     db.collection(COLLECTIONS.meters).createIndex({ updatedAt: -1 }),
     db.collection(COLLECTIONS.meters).createIndex({ "s.t": -1 }),
+    // devEUI: ecranul instalatorului arată alte contoare cu același devEUI (un modul înregistrat de două ori)
+    db.collection(COLLECTIONS.meters).createIndex({ "s.e": 1 }),
     // sursele brute: amprenta (total + ultimul updatedAt) se citește din index
     db.collection(COLLECTIONS.srcLorawan).createIndex({ updatedAt: -1 }),
     db.collection(COLLECTIONS.srcBilling).createIndex({ updatedAt: -1 }),

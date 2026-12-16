@@ -24,6 +24,7 @@
  "Id",
  "IndexedDB",
  "LORAWAN_WRITE=1",
+ "Language",
  "Linux",
  "MQTT",
  "MacIntel",

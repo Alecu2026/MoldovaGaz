@@ -39,7 +39,7 @@ start_or_reload() {
   # dacă diferă, aplicația se recreează cu orarul corect. Orarele se scriu în jurnal, ca să se vadă fără acces root. «|| true»: o citire eșuată nu oprește deploy-ul.
   for app in "$NAME-sync" "$NAME-report" "$NAME-alerts"; do
     want=$(node -e 'const a=require("./ecosystem.config.js").apps.find((x)=>x.name===process.argv[1]);process.stdout.write((a&&a.cron_restart)||"")' "$app" || true)
-    have=$(pm2 jlist 2>/dev/null | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{try{const p=JSON.parse(s).find((x)=>x.name===process.argv[1]);process.stdout.write((p&&p.pm2_env.cron_restart)||"")}catch{}})' "$app" || true)
+    have=$(pm2 jlist 2>/dev/null | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{try{const p=JSON.parse(s.slice(s.indexOf("["))).find((x)=>x.name===process.argv[1]);process.stdout.write((p&&p.pm2_env.cron_restart)||"")}catch{}})' "$app" || true)
     echo "orar $app: pm2 «$have», ecosystem «$want»"
     if [ -n "$want" ] && [ -n "$have" ] && [ "$have" != "$want" ]; then
       echo "orar greșit la $app → îl recreez"

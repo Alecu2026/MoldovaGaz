@@ -1435,6 +1435,9 @@ button.badge-btn:hover {
 .tbx-cb input:focus-visible + i { outline: 2px solid var(--tb-primary); outline-offset: 2px; }
 .tbx-hint { color: var(--tb-muted); margin: 8px 0; }
 .tbx-err { color: #f44336; margin: 8px 0; }
+/* avertisment în formular (volum blocat, devEUI dublat): chenar portocaliu, textul rămâne lizibil pe telefon */
+.tbx-warn { margin: 0 0 10px; padding: 8px 10px; border: 1px solid #ff9800; border-left-width: 4px; border-radius: 4px; background: #fff8e1; color: #5d4037; font-size: 13px; line-height: 1.4; }
+.tbx-warn b { color: #e65100; }
 .tbx-photo { display: grid; place-items: center; padding: 4px; overflow: hidden; }
 .tbx-photo-btn { border: 0; background: transparent; padding: 0; cursor: zoom-in; max-width: 100%; max-height: 100%; display: block; }
 .tbx-photo-btn img { display: block; max-width: 100%; max-height: calc(100% - 4px); object-fit: contain; margin: 0 auto; }

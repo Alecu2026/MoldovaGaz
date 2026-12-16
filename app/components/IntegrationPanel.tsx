@@ -10,6 +10,7 @@ import SeenBrowser from "./SeenBrowser";
 import ChannelsWidget from "./ChannelsWidget";
 import LossDiagnostics from "./LossDiagnostics";
 import ScadaPullWidget from "./ScadaPullWidget";
+import VolumeCheckWidget from "./VolumeCheckWidget";
 import ExpandButton, { useExpand } from "./Expand";
 import Board from "./Board";
 import Widget from "./Widget";
@@ -36,7 +37,7 @@ const SAMPLE = `{
  * Integrare: starea API-ului `POST /api/integration` (mesaje primite direct de la LoRaWAN / antene). Se actualizează la 2 secunde. „Verifică un mesaj” îl validează
  * și arată rezumatul derivat, FĂRĂ să-l salveze. Nu afișează tokenul și nici conținutul mesajelor primite.
  */
-/** `can` = ce are voie utilizatorul pe această pagină: Editare = reia datele păstrate; Ștergere = curăță datele păstrate și resetează contoarele (butoanele care n-ar merge nu apar). `admin` = vede «Preluare din SCADA». */
+/** `can` = ce are voie utilizatorul pe această pagină: Editare = reia datele păstrate; Ștergere = curăță datele păstrate și resetează contoarele (butoanele care n-ar merge nu apar). `admin` = vede «Preluare din SCADA» și «Volume de verificat». */
 export default function IntegrationPanel({ can, admin = false }: { can: Can; admin?: boolean }) {
   const [s, setS] = useState<IntegrationStats | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -152,7 +153,7 @@ export default function IntegrationPanel({ can, admin = false }: { can: Can; adm
       <Board
         id="integration"
         items={[
-          ...(admin ? [{ id: "scadapull", title: "Preluare din SCADA", node: <ScadaPullWidget key="scadapull" /> }] : []),
+          ...(admin ? [{ id: "scadapull", title: "Preluare din SCADA", node: <ScadaPullWidget key="scadapull" /> }, { id: "volcheck", title: "Volume de verificat", node: <VolumeCheckWidget key="volcheck" /> }] : []),
           { id: "help", title: "Instrucțiuni de trimitere", node: (
             <Widget key="help" id="help" defaultH={0} minH={140} ariaLabel="Cum se trimite">
               <header className="card-h">

@@ -7,6 +7,7 @@ import { allowedIds, meterAllowed } from "./meter-dataset";
 import { SETTINGS_COLLECTION, type MeterSetting } from "../integration";
 import { ALL_ROWS_MAX, cleanPatch, settingChange, type ImportItem, type InstEdits, type InstallerList, type InstallerRecord, type InstallerRow, type Patch } from "../installer";
 import { decodeImage, photoDir, photoPath, processImage, validId } from "../photos";
+import { stuckOf } from "../volume-check";
 
 /**
  * Ecranul instalatorului (vezi lib/installer.ts): datele introduse se salvează în `installer_data` (un document per contor), poza instalatorului ca fișier în
@@ -16,7 +17,7 @@ export const DATA_COLLECTION = "installer_data";
 export const PREFS_COLLECTION = "installer_prefs";
 const MAX_PHOTO_BYTES = 25_000_000;
 
-type MeterLite = { _id: string; tb?: { name?: string }; s?: { n?: string; br?: string }; attrs?: Record<string, unknown>; tel?: Record<string, { t: number; v: string } | undefined> };
+type MeterLite = { _id: string; tb?: { name?: string }; s?: { n?: string; br?: string; e?: string }; attrs?: Record<string, unknown>; tel?: Record<string, { t: number; v: string } | undefined> };
 type DataDoc = Patch & { _id: string; updatedAt?: Date; by?: string; photoAt?: Date };
 
 const n = (v: unknown): number | null => { if (v === null || v === undefined || v === "") return null; const x = Number(String(v).replace(",", ".")); return Number.isFinite(x) ? x : null; };
@@ -100,8 +101,13 @@ export async function findByName(name: string, v: Viewer): Promise<{ id: string;
 export async function getRecord(id: string): Promise<InstallerRecord | null> {
   if (!validId(id)) return null;
   const db = await getDb();
-  const m = await db.collection<MeterLite>(COLLECTIONS.meters).findOne({ _id: id } as never, { projection: { _id: 1, "tb.name": 1, "s.n": 1, "s.br": 1, attrs: 1 } });
+  const meters = db.collection<MeterLite>(COLLECTIONS.meters);
+  const m = await meters.findOne({ _id: id } as never, { projection: { _id: 1, "tb.name": 1, "s.n": 1, "s.br": 1, "s.e": 1, attrs: 1, "tel.Volume_m3_Total": 1, "tel.Volume_Liters": 1 } });
   if (!m) return null;
+  // volumul care nu se mai actualizează (aceeași regulă ca la aplicarea mesajelor) și alte contoare cu același devEUI: instalatorul le vede în formular
+  const stuck = stuckOf(m);
+  const eui = typeof m.s?.e === "string" && /^[0-9a-f]{16}$/i.test(m.s.e) ? m.s.e : null;
+  const dupWith = eui ? (await meters.find({ "s.e": eui, _id: { $ne: id } } as never, { projection: { "tb.name": 1, "s.n": 1 } }).limit(5).toArray()).map(nameOf) : [];
   const d = await db.collection<DataDoc>(DATA_COLLECTION).findOne({ _id: id });
   const a = m.attrs ?? {};
   const has = async (f: string) => fs.promises.stat(f).then(() => true, () => false);
@@ -123,6 +129,9 @@ export async function getRecord(id: string): Promise<InstallerRecord | null> {
     locationModule: loc, options: loc && !options.includes(loc) ? [...options, loc] : options, Comments: d?.Comments ?? "",
     lastActivityTime: n(a.lastActivityTime), hasPhoto: own || sc, photoSource: own ? "installer" : sc ? "scada" : null,
     updatedAt: d?.updatedAt ? d.updatedAt.getTime() : null, by: d?.by ?? null,
+    // cu litri / calibrare în așteptare corecția vine la următorul mesaj: formularul o spune, în loc să ceară din nou
+    ...(stuck ? { volStuck: { kind: stuck.kind, since: stuck.since, known: stuck.known, formula: stuck.formula, pending: !!pending && (pending.litres !== undefined || pending.calibrateAt !== undefined || pending.initial !== undefined) } } : {}),
+    ...(dupWith.length ? { dupWith } : {}),
   };
 }
 

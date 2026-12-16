@@ -36,7 +36,8 @@ import { activityReport, reportBits } from "../lib/meter-activity-report";
 import { MinuteAcc, emptyMinute, incidentsOf } from "../lib/integration-minutes";
 import { RAW_MAX, channelOf, classify, featuresOf, hourStart, trackOf } from "../lib/uplink-track";
 import { euiOf, uplinkVia } from "../lib/integration-uplink";
-import { CALIBRATION_WAIT_MS, MAX_BATCH, isStaleFcnt, isStaleUplink, addConsumption, mergeDerive, mergeMsgs, normTs, parseMessage, type MeterDocIng } from "../lib/integration";
+import { CALIBRATION_WAIT_MS, MAX_BATCH, isStaleFcnt, isStaleUplink, addConsumption, mergeDerive, mergeMsgs, normTs, parseMessage, volumeHold, type MeterDocIng } from "../lib/integration";
+import { stuckOf } from "../lib/volume-check";
 import { MAX_READINGS, appendReadings, readingOf } from "../lib/meter-readings";
 import { DEFECT_PROFILE, GAS_CUSTOMERS } from "../lib/meter-scope";
 import { antennaIdOk, chirpstackFields, chirpstackText, cleanAntennaPatch, cleanNewAntenna, fdtA, parseAntennaQr, queryAntennas, type AntennaRow } from "../lib/antennas";
@@ -407,7 +408,7 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
   const walk = (d: string): string[] => readdirSync(d).flatMap((n) => (n === "node_modules" || n === ".next" || n.startsWith(".") ? [] : statSync(join(d, n)).isDirectory() ? walk(join(d, n)) : /\.(ts|tsx)$/.test(n) ? [join(d, n)] : []));
   const files = ["app", "lib", "scripts"].flatMap(walk).filter((f) => !f.endsWith("check-engine.ts"));
   const fetches = files.flatMap((f) => (readFileSync(f, "utf8").match(/\bfetch\(/g) ?? []).map(() => f.replace(/\\/g, "/")));
-  const allowedFetch = new Set(["lib/thingsboard.ts", "app/components/ScadaPullWidget.tsx", "app/components/SecurityPanel.tsx", "app/(auth)/uita-parola/ForgotForm.tsx", "app/(auth)/reset-parola/ResetForm.tsx", "app/components/ImpersonationBanner.tsx", "app/components/AntennaOverview.tsx", "app/components/gw-fetch.ts", "app/components/OraclePost.tsx", "app/components/ExportAccess.tsx", "lib/services/oracle.ts", "app/components/ChannelsWidget.tsx", "app/components/AuditLog.tsx", "app/components/AuditTracker.tsx", "lib/meter-sync.ts", "app/components/useMeterStore.ts", "app/components/MeterDetail.tsx", "app/components/useSourceStore.ts", "app/components/NightControl.tsx", "app/components/IntegrationPanel.tsx", "app/components/GatewayLayer.tsx", "app/components/KeptBrowser.tsx", "app/components/ReportsPanel.tsx", "app/components/InstallerApp.tsx", "app/components/GatewayPopup.tsx", "app/components/GatewayCharts.tsx", "app/components/SeenBrowser.tsx", "app/components/MeterAntennas.tsx", "app/components/UsersPanel.tsx", "app/components/useInstallerStore.ts", "app/components/AntennaApp.tsx", "app/components/NotificationsPanel.tsx", "app/components/NotifBell.tsx", "app/components/notify-client.ts", "app/components/LorawanPanel.tsx", "lib/services/lorawan.ts", "scripts/bench-integration.ts", "app/components/LossDiagnostics.tsx"]);
+  const allowedFetch = new Set(["lib/thingsboard.ts", "app/components/ScadaPullWidget.tsx", "app/components/VolumeCheckWidget.tsx", "app/components/SecurityPanel.tsx", "app/(auth)/uita-parola/ForgotForm.tsx", "app/(auth)/reset-parola/ResetForm.tsx", "app/components/ImpersonationBanner.tsx", "app/components/AntennaOverview.tsx", "app/components/gw-fetch.ts", "app/components/OraclePost.tsx", "app/components/ExportAccess.tsx", "lib/services/oracle.ts", "app/components/ChannelsWidget.tsx", "app/components/AuditLog.tsx", "app/components/AuditTracker.tsx", "lib/meter-sync.ts", "app/components/useMeterStore.ts", "app/components/MeterDetail.tsx", "app/components/useSourceStore.ts", "app/components/NightControl.tsx", "app/components/IntegrationPanel.tsx", "app/components/GatewayLayer.tsx", "app/components/KeptBrowser.tsx", "app/components/ReportsPanel.tsx", "app/components/InstallerApp.tsx", "app/components/GatewayPopup.tsx", "app/components/GatewayCharts.tsx", "app/components/SeenBrowser.tsx", "app/components/MeterAntennas.tsx", "app/components/UsersPanel.tsx", "app/components/useInstallerStore.ts", "app/components/AntennaApp.tsx", "app/components/NotificationsPanel.tsx", "app/components/NotifBell.tsx", "app/components/notify-client.ts", "app/components/LorawanPanel.tsx", "lib/services/lorawan.ts", "scripts/bench-integration.ts", "app/components/LossDiagnostics.tsx"]);
   check("read-only: fetch() doar în fișierele așteptate", fetches.every((f) => allowedFetch.has(f)), [...new Set(fetches)].join(", "));
   const mutating = files.filter((f) => /method:\s*"(PUT|DELETE|PATCH)"|\.(deleteOne|deleteMany|drop|updateMany|updateOne|insertOne|insertMany|replaceOne|bulkWrite)\(/.test(readFileSync(f, "utf8"))).map((f) => f.replace(/\\/g, "/"));
   // scrieri în baza NOASTRĂ: doar sesiuni / utilizator (login, seed) și colecția `meters` (sincronizare); niciodată în surse
@@ -820,8 +821,50 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
   check("fCnt: un uplink vechi (fCnt 50 față de 100, impulsuri mai puține) nu schimbă nimic", stale.status === "unchanged" && stale.doc.s.v === 8612.099);
   const reset = mergeDerive(v1, v1._id, U(up({ fCnt: 50 }, [{ cmd: 24, ieType: "CurrentDataMul", values: [{ channel: 0, value: 346000 }] }])), new Date(NOW + 5000));
   check("fCnt: fCnt mai mic DAR impulsuri mai multe ⇒ contorul e în viață (și-a repornit contorul de cadre): se acceptă, nu se blochează", reset.status === "updated" && reset.doc.s.v === 8612.099 + 4.92 && reset.doc.s.fc === 50, JSON.stringify({ v: reset.doc.s.v, fc: reset.doc.s.fc }));
-  const H48 = 48 * 3_600_000;
-  check("fCnt: după 48 h fără cadre mai noi un fCnt mai mic nu mai e „vechi” (repornire); înainte de 48 h e", isStaleUplink({ fcnt: 90, pulse: 5, t: 1000 }, { fcnt: 100, t: 0, pulse: 5 }) && !isStaleUplink({ fcnt: 90, pulse: 5, t: H48 + 1 }, { fcnt: 100, t: 0, pulse: 5 }) && !isStaleUplink({ fcnt: 90, pulse: 6, t: 1000 }, { fcnt: 100, t: 0, pulse: 5 }) && isStaleUplink({ fcnt: 90, pulse: null, t: 1000 }, { fcnt: 100, t: 0, pulse: 5 }));
+  check("fCnt: un fCnt mai mic e „vechi” doar dacă ora lui NU e mai nouă (reluare); cu oră mai nouă = contor de cadre repornit ⇒ acceptat; mai multe impulsuri ⇒ acceptat",
+    isStaleUplink({ fcnt: 90, pulse: 5, t: 1000 }, { fcnt: 100, t: 1000, pulse: 5 }) && isStaleUplink({ fcnt: 90, pulse: null, t: 500 }, { fcnt: 100, t: 1000, pulse: 5 }) &&
+    !isStaleUplink({ fcnt: 90, pulse: 5, t: 1001 }, { fcnt: 100, t: 1000, pulse: 5 }) && !isStaleUplink({ fcnt: 0, pulse: null, t: 2000 }, { fcnt: 100, t: 1000, pulse: null }) &&
+    !isStaleUplink({ fcnt: 90, pulse: 6, t: 500 }, { fcnt: 100, t: 1000, pulse: 5 }));
+  {
+    // mesaje reale după o reconectare: fCnt pornește iar de la 0, ora e mai nouă, impulsurile la fel (modul nou, fără consum) — înainte erau aruncate până la 48 h
+    const MT0 = Date.parse("2026-11-23T21:18:57.442Z");
+    const upAt = (iso: string, fCnt: number, value: number) => U(up({ fCnt, object: { decodeTime: iso, decoded: [{ cmd: 24, ieType: "CurrentDataMul", values: [{ channel: 0, value }] }] } }));
+    const base0 = mergeDerive(v1, v1._id, upAt("2026-11-23T21:18:57.442Z", 100, 345508), new Date(NOW)).doc; // fCnt 100, 345508 impulsuri
+    const rejoin = mergeDerive(base0, v1._id, upAt("2026-11-23T21:48:57.442Z", 0, 345508), new Date(NOW + 1000));
+    check("fCnt repornit (reconectare): mesajul cu fCnt 0 și oră mai nouă se aplică (fCnt, ora citirii), nu se aruncă", rejoin.status === "updated" && rejoin.doc.s.fc === 0 && rejoin.doc.tel.fCnt.t === MT0 + 30 * 60_000 && rejoin.doc.s.v === 8612.099, JSON.stringify({ st: rejoin.status, fc: rejoin.doc.s.fc }));
+    const after = mergeDerive(rejoin.doc, v1._id, upAt("2026-11-23T21:58:57.442Z", 1, 345510), new Date(NOW + 2000));
+    check("fCnt repornit: mesajele următoare ale noii sesiuni numără impulsurile (+20 L)", after.status === "updated" && after.doc.s.v === 8612.119 && after.doc.s.fc === 1, JSON.stringify({ v: after.doc.s.v }));
+    const replay = mergeDerive(after.doc, v1._id, upAt("2026-11-23T21:18:57.442Z", 0, 345508), new Date(NOW + 3000));
+    check("fCnt: o reluare a unui cadru vechi (oră veche) după reconectare tot nu strică nimic", replay.status === "unchanged" && replay.doc.s.v === 8612.119);
+    // un singur cadru anormal (fCnt 1588 între 734 și 742) nu mai blochează contorul
+    const odd = mergeDerive(base0, v1._id, upAt("2026-11-23T21:28:57.442Z", 1588, 345509), new Date(NOW + 1000)).doc;
+    const normal = mergeDerive(odd, v1._id, upAt("2026-11-23T21:38:57.442Z", 742, 345511), new Date(NOW + 2000));
+    check("fCnt: după un cadru anormal (fCnt prea mare) următoarele cadre normale, mai noi, se aplică", normal.status === "updated" && normal.doc.s.v === 8612.129 && normal.doc.s.fc === 742, JSON.stringify({ st: normal.status, v: normal.doc.s.v }));
+    // calibrarea cerută după reconectare se face cu primul mesaj de după cerere, ca în SCADA (înainte cererea expira nefăcută)
+    const reqAt = MT0 + 20 * 60_000;
+    const cal = mergeDerive(base0, v1._id, upAt("2026-11-23T21:48:57.442Z", 0, 345508), new Date(NOW + 1000), { _id: v1._id, litres: 1500, calibrateAt: reqAt, at: reqAt });
+    check("fCnt repornit + calibrare cerută: primul mesaj de după cerere (fCnt 0) calibrează modulul, ca în SCADA", Number(cal.doc.attrs.ModuleInitialValue) === 345508 && cal.doc.s.v === 1.5 && cal.used?.calibration === true && cal.used.litres === true, JSON.stringify({ mi: cal.doc.attrs.ModuleInitialValue, v: cal.doc.s.v, u: cal.used }));
+    // în același pachet: cadrul cu fCnt mai mic dar oră mai nouă nu se mai pierde la îmbinare
+    const mA = upAt("2026-11-23T21:18:57.442Z", 94, 345508), mB = upAt("2026-11-23T21:48:57.442Z", 0, 345512);
+    const mm = mergeMsgs(mA, mB), mOld = mergeMsgs(mA, upAt("2026-11-23T21:10:00.000Z", 90, 345500));
+    check("îmbinare în pachet: fCnt mai mic cu oră mai nouă (repornire) câștigă; fCnt mai mic cu oră mai veche (reluare) e ignorat", mm.fcnt === 0 && mm.pulse?.v === 345512 && mOld.fcnt === 94 && mOld.pulse?.v === 345508, JSON.stringify({ f: mm.fcnt, p: mm.pulse?.v, fo: mOld.fcnt, po: mOld.pulse?.v }));
+  }
+  {
+    // «Volume de verificat» (lib/volume-check.ts): cazuri reale din 2026-12-16
+    const T = 1_797_000_000_000, D1 = 86_400_000;
+    const sd = (name: string, attrs: Record<string, string>, v: string | null, vl: string, late = D1) => ({ tb: { name }, attrs, tel: { ...(v !== null ? { Volume_m3_Total: { t: T, v } } : {}), Volume_Liters: { t: T + late, v: vl } } });
+    const upToDate = stuckOf(sd("S2154_00186146_2024", { Instalation_Litres: "718", ModuleInitialValue: "5", c_couterPulse: "71856" }, "719.228", "718560", 0));
+    const salt = stuckOf(sd("S3010_60002997_2604", { Instalation_Litres: "00000075", ModuleInitialValue: "1", c_couterPulse: "17787" }, "30.065", "347710"));
+    const scade = stuckOf(sd("S4154_00285625_2025", { Instalation_Litres: "00040560", ModuleInitialValue: "7375", c_couterPulse: "7376" }, "5264.72", "562780"));
+    const noLit = stuckOf(sd("S3010_60026872_2610", { ModuleInitialValue: "0" }, null, "6480"));
+    const heals = stuckOf(sd("S2154_00105922_2023", { Instalation_Litres: "1601801", ModuleInitialValue: "0", c_couterPulse: "319941" }, "4801.211", "3200370"));
+    check("volume de verificat: la zi ⇒ nimic; salt / scădere / fără litri ⇒ în listă cu motivul și valorile; o valoare rămasă din SCADA pe care următorul mesaj o corectează ⇒ nu",
+      upToDate === null && salt?.kind === "salt" && salt.known === 30.065 && salt.formula === 347.775 && salt.since === T && salt.last === T + D1 &&
+      scade?.kind === "scade" && scade.formula === 529.59 && noLit?.kind === "fara_litri" && noLit.known === null && noLit.pulse === 648 && heals === null,
+      JSON.stringify({ salt, scade, noLit, heals }));
+    check("volume de verificat: aceeași regulă ca la aplicarea mesajelor (volumeHold: scade sub cel știut / crește cu peste 100 m³ peste impulsuri)",
+      volumeHold(1000, 2000, 0) === "scade" && volumeHold(102_001, 2000, 0) === "salt" && volumeHold(102_001, 2000, 10) === null && volumeHold(2500, 2000, 500) === null && volumeHold(1999.6, 2000, 0) === null);
+  }
   // calibrarea modulului, ca în SCADA
   {
     const pm = (value: number, fCnt: number) => U(up({ fCnt }, [{ cmd: 24, ieType: "CurrentDataMul", values: [{ channel: 0, value }] }]));

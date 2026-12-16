@@ -11,7 +11,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { logoutAction } from "@/app/actions/auth";
-import { LIST_COLUMNS, MSG, PAGE_SIZES, activity, queryInstaller, qrNotInDb, type InstallerList, type InstallerRecord, type InstallerRow } from "@/lib/installer";
+import { LIST_COLUMNS, MSG, PAGE_SIZES, STUCK_FIX, STUCK_WHY, activity, queryInstaller, qrNotInDb, type InstallerList, type InstallerRecord, type InstallerRow } from "@/lib/installer";
 import { ICON, type IconName } from "./tbicons";
 import { clearMeterCaches } from "./useMeterStore";
 import { useInstallerStore, withEdits } from "./useInstallerStore";
@@ -43,12 +43,13 @@ type Form = { id: string; ContorNr: string; lit: string; Aragaz: boolean; Cazan:
 const toForm = (r: InstallerRecord): Form => ({ id: r.id, ContorNr: r.ContorNr, lit: fnum(r.Instalation_Litres), Aragaz: r.Aragaz, Cazan: r.Cazan, Incalzire: r.Incalzire, mod: r.ModuleWriteInitial, loc: r.locationModule, com: r.Comments });
 
 /** ce pregătește serverul odată cu pagina: filtrul păstrat al utilizatorului și prima pagină a listei (fără cereri în plus după încărcare) */
-export type InstallerInitial = { filter: string; list: InstallerList | null };
+export type InstallerInitial = { filter: string; list: InstallerList | null; /** căutarea din adresă (`?q=`), dacă există */ q?: string };
 
 export default function InstallerApp({ canHome = false, canEdit = true, initial }: { /** poate salva (date de montaj, locație, poză)? fără — ecranul e doar de vizualizare */ canEdit?: boolean; /** are acces și la pagina Contoare: doar atunci apare legătura spre aplicația principală */ canHome?: boolean; initial?: InstallerInitial }) {
   /* ───────── lista (Device admin table) ───────── */
-  const [q, setQ] = useState("");
-  const [searchOpen, setSearchOpen] = useState(false);
+  // `?q=NUME` (din lista «Volume de verificat»): căutarea pornește cu acel nume, iar contorul găsit se deschide în formular
+  const [q, setQ] = useState(initial?.q ?? "");
+  const [searchOpen, setSearchOpen] = useState(!!initial?.q);
   const [filter, setFilter] = useState(initial?.filter ?? "");
   const [filterDraft, setFilterDraft] = useState<string | null>(null);
   const [page, setPage] = useState(0);
@@ -66,7 +67,7 @@ export default function InstallerApp({ canHome = false, canEdit = true, initial 
   useEffect(() => { const t = setTimeout(() => { try { const v = JSON.parse(localStorage.getItem(COL_KEY) ?? "[]") as string[]; if (Array.isArray(v)) setHidden(v); } catch { /* fără stocare locală */ } }, 0); return () => clearTimeout(t); }, []);
 
   /* ───────── contorul ales (formularul + poza + harta) ───────── */
-  const [sel, setSel] = useState<string | null>(null);
+  const [sel, setSel] = useState<string | null>(() => (initial?.q ? initial.list?.rows.find((r) => r.name === initial.q)?.id ?? null : null));
   const [rec, setRec] = useState<{ id: string; rec: InstallerRecord | null; err: string | null } | null>(null);
   const [form, setForm] = useState<Form | null>(null);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
@@ -165,7 +166,7 @@ export default function InstallerApp({ canHome = false, canEdit = true, initial 
   const vw = useMemo(() => (store.ds ? withEdits(store.ds, store.edits) : null), [store.ds, store.edits]);
   const order = useMemo(() => (vw ? queryInstaller(vw, eff, sort.key, sort.dir) : null), [vw, eff, sort.key, sort.dir]);
   // până se descarcă lista întreagă: prima pagină trimisă de server (doar pentru vederea de la început)
-  const seed = !order && !!initial?.list && page === 0 && size === 10 && sort.key === "name" && sort.dir === "asc" && eff === (initial.filter ?? "").trim() ? initial.list : null;
+  const seed = !order && !!initial?.list && page === 0 && size === 10 && sort.key === "name" && sort.dir === "asc" && eff === (initial.q || initial.filter || "").trim() ? initial.list : null;
   const total = order ? order.length : seed?.total ?? 0;
   const lastPage = size ? Math.max(0, Math.ceil(total / size) - 1) : 0;
   const pg = Math.min(page, lastPage); // după o filtrare mai strânsă pagina nu rămâne în gol
@@ -335,6 +336,20 @@ export default function InstallerApp({ canHome = false, canEdit = true, initial 
             {rec?.err && rec.id === sel && <p className="tbx-err" role="alert">{rec.err}</p>}
             {cur && f && (
               <form onSubmit={(e) => { e.preventDefault(); void update(); }} noValidate>
+                {cur.volStuck && (
+                  <p className="tbx-warn" role="status">
+                    <b>{cur.volStuck.since ? `Volumul nu se mai actualizează din ${fdt(cur.volStuck.since)}.` : "Volumul nu s-a calculat niciodată."}</b>{" "}
+                    {cur.volStuck.known !== null && <span>{cur.volStuck.formula !== null ? `Volum știut ${cur.volStuck.known} m³, după formulă ${cur.volStuck.formula} m³.` : `Volum știut ${cur.volStuck.known} m³.`} </span>}
+                    <span>{STUCK_WHY[cur.volStuck.kind]}</span>{" "}
+                    <span>{cur.volStuck.pending ? "Litrii sau calibrarea introduse se aplică la următorul mesaj al modulului." : STUCK_FIX}</span>
+                  </p>
+                )}
+                {cur.dupWith && cur.dupWith.length > 0 && (
+                  <p className="tbx-warn" role="status">
+                    <b>{`Același devEUI e folosit și de: ${cur.dupWith.join(", ")}.`}</b>{" "}
+                    <span>Mesajele modulului ajung la un singur contor: verifică modulul și codul QR.</span>
+                  </p>
+                )}
                 <fieldset className="tbx-group" disabled={!canEdit}><legend>{cur.name}</legend>
                   {field("ContorNr", "Contor Serial Number (Серийный номер счетчика газа)", { req: true, max: 40 })}
                   {field("lit", "Instalation Litres (Показание при установке ,литров)", { req: true, type: "num" })}
