@@ -13,6 +13,7 @@ import { writeSources } from "../lib/source-sync";
 import { appendReadings } from "../lib/meter-readings";
 import type { MeterDocIng } from "../lib/integration";
 import { maybeAnalyze } from "../lib/night-job";
+import { applyInstallerLocations } from "../lib/installer-location";
 
 const log = (m: string) => console.log(`[${new Date().toISOString()}] ${m}`);
 
@@ -73,6 +74,14 @@ async function main() {
       await coll.bulkWrite(added.slice(i, i + 1000).map((d) => ({ updateOne: { filter: { _id: d._id }, update: { $setOnInsert: d }, upsert: true } })), { ordered: false });
     }
     log(`gata: ${written} contoare actualizate, ${added.length} noi, total ${await coll.estimatedDocumentCount()} (${Math.round((Date.now() - t0) / 1000)} s)`);
+
+    // locațiile introduse de instalatori (aplicație sau SCADA) care n-au ajuns încă pe contor (ex. o scriere concurentă a integrării)
+    try {
+      const loc = await applyInstallerLocations(db);
+      if (loc) log(`locații de la instalatori puse pe contoare: ${loc}`);
+    } catch (e) {
+      log(`ATENȚIE: locațiile instalatorilor — ${(e as Error).message}`);
+    }
 
     // istoricul propriu de citiri (pentru „Consum nemăsurat”) și analiza nopților (o dată pe zi); o eroare aici NU strică restul
     try {

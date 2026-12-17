@@ -22,6 +22,7 @@ import * as NA from "../lib/night-analysis";
 import { RESTART_GAP, counterOf, countersOf, lostOf, newStream, observe, summarize } from "../lib/integration-counter";
 import { distanceKm as kmDist } from "../lib/geo";
 import { activity, cleanImport, cleanPatch, parseQr, qrNotInDb, queryInstaller, settingChange } from "../lib/installer";
+import { withInstallerLocation } from "../lib/installer-location";
 import { newMeterMsg, planPull, type OurMeter, type ScadaAttrs, type ScadaEvent } from "../lib/scada-pull";
 import { decodeImage, photoPath, processImage, validId } from "../lib/photos";
 import { atName, csvCell, fmtDmy, fmtLocal, fmtUtc, latestAt, localToUtc, mergePoints, monthStartAt, radioOf, readingLine, reportBatches } from "../lib/report-readings";
@@ -412,7 +413,7 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
   check("read-only: fetch() doar în fișierele așteptate", fetches.every((f) => allowedFetch.has(f)), [...new Set(fetches)].join(", "));
   const mutating = files.filter((f) => /method:\s*"(PUT|DELETE|PATCH)"|\.(deleteOne|deleteMany|drop|updateMany|updateOne|insertOne|insertMany|replaceOne|bulkWrite)\(/.test(readFileSync(f, "utf8"))).map((f) => f.replace(/\\/g, "/"));
   // scrieri în baza NOASTRĂ: doar sesiuni / utilizator (login, seed) și colecția `meters` (sincronizare); niciodată în surse
-  const allowedWrites = new Set(["lib/services/oracle.ts", "lib/services/scada-pull.ts", "lib/services/uplinks.ts", "lib/session.ts", "lib/services/account.ts", "lib/services/audit.ts", "scripts/seed-user.ts", "scripts/sync-meters.ts", "lib/meter-hours.ts", "lib/source-sync.ts", "lib/meter-readings.ts", "lib/night-job.ts", "lib/services/integration.ts", "lib/services/gateways.ts", "lib/services/counters.ts", "lib/services/kept.ts", "lib/report-job.ts", "lib/services/reports.ts", "lib/photo-job.ts", "lib/services/installer.ts", "lib/services/users.ts", "lib/services/antennas.ts", "lib/antenna-job.ts", "lib/alert-job.ts", "lib/push.ts", "lib/services/lorawan.ts", "app/components/LorawanPanel.tsx", "lib/services/notifications.ts", "app/components/NotificationsPanel.tsx", "app/components/notify-client.ts", "app/components/ReportsPanel.tsx", "app/components/UsersPanel.tsx", "app/components/AntennaApp.tsx", "lib/services/minutes.ts", "lib/services/report-export.ts"]);
+  const allowedWrites = new Set(["lib/services/oracle.ts", "lib/installer-location.ts", "lib/services/scada-pull.ts", "lib/services/uplinks.ts", "lib/session.ts", "lib/services/account.ts", "lib/services/audit.ts", "scripts/seed-user.ts", "scripts/sync-meters.ts", "lib/meter-hours.ts", "lib/source-sync.ts", "lib/meter-readings.ts", "lib/night-job.ts", "lib/services/integration.ts", "lib/services/gateways.ts", "lib/services/counters.ts", "lib/services/kept.ts", "lib/report-job.ts", "lib/services/reports.ts", "lib/photo-job.ts", "lib/services/installer.ts", "lib/services/users.ts", "lib/services/antennas.ts", "lib/antenna-job.ts", "lib/alert-job.ts", "lib/push.ts", "lib/services/lorawan.ts", "app/components/LorawanPanel.tsx", "lib/services/notifications.ts", "app/components/NotificationsPanel.tsx", "app/components/notify-client.ts", "app/components/ReportsPanel.tsx", "app/components/UsersPanel.tsx", "app/components/AntennaApp.tsx", "lib/services/minutes.ts", "lib/services/report-export.ts"]);
   check("read-only: scrieri în baza de date doar în sesiuni, seed:user, sync-meters, lib/source-sync și celelalte din listă", mutating.every((f) => allowedWrites.has(f)), mutating.join(", "));
   const syncSrc = readFileSync("scripts/sync-meters.ts", "utf8");
   const syncCollections = syncSrc.match(/db\.collection[^\n]*/g) ?? [];
@@ -573,6 +574,21 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
   check("integrare: mesaj MAI VECHI sosit târziu nu suprascrie citirea mai nouă (volum, semnal)", old.status === "unchanged" && old.doc.s.v === 4118.935 && old.doc.s.r === -111);
   const newer = mergeDerive(d1, okMsg.id!, P({ id: okMsg.id, tb: { name: "S2154_00186354_2024" }, tel: { Volume_m3_Total: tl("4119.500", T + 3_600_000), rssi: tl("-95", T + 3_600_000) } }), new Date(NOW + 3_600_000));
   check("integrare: mesaj parțial mai nou actualizează doar ce aduce; facturarea, coordonatele și restul rămân", newer.status === "updated" && newer.doc.s.v === 4119.5 && newer.doc.s.r === -95 && newer.doc.s.la === 45.4783093 && newer.doc.bill?.ENTITY_NAME === "NUME TEST" && newer.doc.s.b === 99.61 && newer.doc.s.br === "11 · Cahul" && newer.doc.tel.temp.v === "9");
+  { // locația instalatorului (installer_data) ajunge pe contor: harta citește s.la/s.lo, iar mesajele următoare o recalculează din attrs
+    const bare: MeterDocIng = { ...d1, s: { ...d1.s, la: null, lo: null }, attrs: { ...d1.attrs } };
+    delete bare.attrs.latitude; delete bare.attrs.longitude;
+    const newAt = new Date("2026-12-17T12:25:20Z"), oldAt = new Date("2026-11-20T10:00:00Z");
+    const put = withInstallerLocation(bare, { latitude: 45.9132044, longitude: 28.2145954, updatedAt: newAt }, new Date(NOW));
+    const kept = put ? mergeDerive(put, okMsg.id!, P({ id: okMsg.id, tb: { name: "S2154_00186354_2024" }, tel: { rssi: tl("-90", T + 20_000) } }), new Date(NOW)).doc : null;
+    check("instalator: locația introdusă ajunge pe contor (s.la/s.lo + atribute, amprentă nouă) și rămâne după următorul mesaj",
+      !!put && put.s.la === 45.9132044 && put.s.lo === 28.2145954 && put.attrs.latitude === 45.9132044 && put.h !== bare.h && kept?.s.la === 45.9132044 && kept?.s.lo === 28.2145954);
+    const moved = withInstallerLocation(d1, { latitude: 46.1, longitude: 28.5, updatedAt: newAt }, new Date(NOW));
+    check("instalator: locația instalatorului înlocuiește coordonatele contorului; aceeași locație ⇒ nimic de scris",
+      moved?.s.la === 46.1 && withInstallerLocation(moved!, { latitude: 46.1, longitude: 28.5, updatedAt: newAt }, new Date(NOW)) === null);
+    check("instalator: locația se pune indiferent de dată (și una introdusă înainte de 07.12 înlocuiește coordonatele existente); (0,0) / invalid ⇒ nimic",
+      withInstallerLocation(d1, { latitude: 46.1, longitude: 28.5, updatedAt: oldAt }, new Date(NOW))?.s.la === 46.1 && withInstallerLocation(bare, { latitude: 46.1, longitude: 28.5, updatedAt: oldAt }, new Date(NOW))?.s.la === 46.1
+      && withInstallerLocation(bare, { latitude: 0, longitude: 0, updatedAt: newAt }, new Date(NOW)) === null && withInstallerLocation(bare, { latitude: "x", longitude: 28, updatedAt: newAt }, new Date(NOW)) === null);
+  }
   const dupDoc: MeterDocIng = { ...d1, s: { ...d1.s, fl: d1.s.fl | 1 }, tb: { ...d1.tb, dupWith: ["X (T)"] } };
   const keepDup = mergeDerive(dupDoc, okMsg.id!, P({ id: okMsg.id, tb: { name: "S2154_00186354_2024" }, tel: { rssi: tl("-90", T + 10_000) } }), new Date(NOW));
   check("integrare: «Serie repetată» (stabilită la sincronizare) se păstrează după un mesaj", (keepDup.doc.s.fl & 1) === 1 && keepDup.doc.tb.dupWith?.[0] === "X (T)");

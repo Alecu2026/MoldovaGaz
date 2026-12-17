@@ -8,6 +8,7 @@ import { SETTINGS_COLLECTION, type MeterSetting } from "../integration";
 import { ALL_ROWS_MAX, cleanPatch, settingChange, type ImportItem, type InstEdits, type InstallerList, type InstallerRecord, type InstallerRow, type Patch } from "../installer";
 import { decodeImage, photoDir, photoPath, processImage, validId } from "../photos";
 import { stuckOf } from "../volume-check";
+import { applyInstallerLocations } from "../installer-location";
 
 /**
  * Ecranul instalatorului (vezi lib/installer.ts): datele introduse se salvează în `installer_data` (un document per contor), poza instalatorului ca fișier în
@@ -146,6 +147,8 @@ export async function saveFields(id: string, body: unknown, by: string): Promise
   await db.collection<DataDoc>(DATA_COLLECTION).updateOne({ _id: id }, { $set: { ...c.patch, updatedAt: new Date(), by } }, { upsert: true });
   const change = settingChange(before, c.patch, Date.now());
   if (change) await db.collection<MeterSetting>(SETTINGS_COLLECTION).updateOne({ _id: id }, { $set: change.set, ...(change.unset.calibrateAt === "" ? { $unset: change.unset } : {}) }, { upsert: true });
+  // locația ajunge și pe contor (harta, lista), nu doar în datele de montaj
+  if ("latitude" in c.patch || "longitude" in c.patch) await applyInstallerLocations(db, [id]).catch((e: Error) => console.error("[installer] locația pe contor:", e.message));
   const record = await getRecord(id);
   return record ? { record } : { error: "Contorul nu există.", status: 404 };
 }
@@ -180,6 +183,8 @@ export async function importFromScada<T extends ImportItem & { form?: Patch }>(i
   }
   if (settingOps.length) await db.collection<MeterSetting>(SETTINGS_COLLECTION).bulkWrite(settingOps as never, { ordered: false });
   if (dataOps.length) await db.collection<DataDoc>(DATA_COLLECTION).bulkWrite(dataOps as never, { ordered: false });
+  // locațiile preluate ajung și pe contor (harta)
+  if (applied.length) await applyInstallerLocations(db, applied.map((x) => x.id)).catch((e: Error) => console.error("[scada-pull] locațiile pe contor:", e.message));
   return { applied, skipped };
 }
 
