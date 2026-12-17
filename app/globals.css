@@ -169,6 +169,12 @@ body {
   color: var(--text);
   font: inherit;
 }
+/* câmpurile de dată / oră: pe iPhone Safari le desenează nativ, cu o lățime minimă proprie, și ignoră width: 100% (ieșeau din ecran la «De la / Până la») */
+input.input[type="date"], input.input[type="datetime-local"], input.input[type="time"], input.input[type="month"] {
+  -webkit-appearance: none; appearance: none; display: block; max-width: 100%; min-width: 0; box-sizing: border-box; text-align: left;
+}
+input.input::-webkit-date-and-time-value { text-align: left; margin: 0; }
+input.input::-webkit-datetime-edit { padding: 0; }
 .input::placeholder {
   color: var(--muted);
   opacity: 0.8;
@@ -443,7 +449,8 @@ body {
 }
 .cf-range {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* minmax(0, …): o coloană «1fr» nu se strânge sub lățimea minimă a câmpului de dată din Safari (pe iPhone «de la» și «până la» se suprapuneau) */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 4px;
 }
 .cf-range .cf-in {
