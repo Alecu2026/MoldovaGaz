@@ -21,32 +21,10 @@ flock -n 9 || { echo "Alt deploy rulează deja."; exit 0; }
 start_or_reload() {
   mkdir -p logs
   pm2 startOrReload ecosystem.config.js --only "$NAME" --update-env
-  # Sincronizarea se pornește SEPARAT și doar dacă nu există. Cu `--only "$NAME,$NAME-sync"` pm2 i-a dat orarul altei aplicații (rula în fiecare minut
-  # și se întrerupea singură), iar o repornire la fiecare deploy ar întrerupe o sincronizare în curs. Codul ei se reîncarcă oricum la fiecare rulare.
-  # Ca să schimbi orarul din ecosystem.config.js:  pm2 delete "$NAME-sync"  și apoi un deploy.
-  if ! pm2 describe "$NAME-sync" >/dev/null 2>&1; then
-    pm2 start ecosystem.config.js --only "$NAME-sync" --update-env
-  fi
-  # raportul lunar către facturare: tot separat și doar dacă nu există (la creare rulează o dată, dar nu face nimic în afara zilelor 1–5 ale lunii)
-  if ! pm2 describe "$NAME-report" >/dev/null 2>&1; then
-    pm2 start ecosystem.config.js --only "$NAME-report" --update-env
-  fi
-  # verificarea problemelor + notificările push: tot separat și doar dacă nu există; citește doar din baza noastră
-  if ! pm2 describe "$NAME-alerts" >/dev/null 2>&1; then
-    pm2 start ecosystem.config.js --only "$NAME-alerts" --update-env
-  fi
-  # Orarul (cron_restart) fiecărei aplicații periodice trebuie să fie cel din ecosystem.config.js. pm2 le-a încurcat (raportul și alertele porneau în fiecare minut):
-  # dacă diferă, aplicația se recreează cu orarul corect. Orarele se scriu în jurnal, ca să se vadă fără acces root. «|| true»: o citire eșuată nu oprește deploy-ul.
-  for app in "$NAME-sync" "$NAME-report" "$NAME-alerts"; do
-    want=$(node -e 'const a=require("./ecosystem.config.js").apps.find((x)=>x.name===process.argv[1]);process.stdout.write((a&&a.cron_restart)||"")' "$app" || true)
-    have=$(pm2 jlist 2>/dev/null | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{try{const p=JSON.parse(s.slice(s.indexOf("["))).find((x)=>x.name===process.argv[1]);process.stdout.write((p&&p.pm2_env.cron_restart)||"")}catch{}})' "$app" || true)
-    echo "orar $app: pm2 «$have», ecosystem «$want»"
-    if [ -n "$want" ] && [ -n "$have" ] && [ "$have" != "$want" ]; then
-      echo "orar greșit la $app → îl recreez"
-      pm2 delete "$app" >/dev/null 2>&1 || true
-      pm2 start ecosystem.config.js --only "$app" --update-env
-    fi
-  done
+  # Aplicațiile periodice (sincronizarea, raportul lunar, alertele) se pornesc SEPARAT, doar dacă lipsesc, și se recreează doar dacă orarul lor diferă de
+  # ecosystem.config.js — cu un mediu curat, altfel primesc orarul lui -autodeploy (în fiecare minut); vezi deploy/pm2-periodic.sh. Nu se repornesc la
+  # fiecare deploy (s-ar întrerupe o sincronizare în curs); codul lor se încarcă oricum din nou la fiecare rulare. Un eșec aici nu oprește deploy-ul.
+  bash deploy/pm2-periodic.sh || echo "verificarea aplicațiilor periodice a eșuat (deploy-ul continuă)"
   # curățenie: aplicația «<nume>-msgs» (numărarea mesajelor pe zi) a fost scoasă; dacă a rămas pornită de la un deploy anterior, se șterge (nu mai are script)
   pm2 delete "$NAME-msgs" >/dev/null 2>&1 || true
   # fără SCADA: procesele care aduceau antenele și pozele de acolo se opresc (ce s-a copiat rămâne la noi)

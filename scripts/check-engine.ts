@@ -424,6 +424,13 @@ for (const [label, f] of [["toate", F({})], ["filtrate", F({ branch: "05 · Comr
   check("read-only: spre SCADA doar autentificarea și citiri (serii de timp, atributele de server, lista dispozitivelor, jurnalul); scrierile și alte căi sunt refuzate", ro("POST", "/api/auth/login") && ro("GET", `${dev}/values/timeseries?keys=Volume_m3_Total`) && !ro("POST", `${dev}/timeseries/ANY`) && !ro("DELETE", `${dev}/values/timeseries?keys=x`) && !ro("GET", `${dev}/values/attributes`) && !ro("POST", "/api/entitiesQuery/find") && ro("GET", "/api/tenant/devices?pageSize=1") && ro("GET", "/api/audit/logs?pageSize=1") && ro("GET", `${dev}/values/attributes/SERVER_SCOPE?keys=devEUI`) && !ro("POST", `${dev}/attributes/SERVER_SCOPE`) && !ro("POST", "/api/device") && !ro("DELETE", "/api/device/x") && !ro("GET", "/api/tenant/devices") && !ro("GET", `${dev}/values/attributes/SHARED_SCOPE?keys=x`) && !ro("POST", "/api/audit/logs?x=1"));
   const pm2 = readFileSync("ecosystem.config.js", "utf8");
   check("fără SCADA: pm2 nu mai pornește procesele de antene și poze din SCADA", !/pull-antennas|pull-photos/.test(pm2) && /pm2 delete "\$NAME-antennas"/.test(readFileSync("deploy/deploy.sh", "utf8")));
+  // deploy-ul rulează din aplicația pm2 «-autodeploy», iar pm2 pune setările ei (cron_restart="* * * * *") în mediul procesului: un `pm2 start` pornit de acolo
+  // le dădea aplicațiilor periodice orarul «în fiecare minut». Aplicațiile periodice se pornesc doar din deploy/pm2-periodic.sh, cu un mediu curat (env -i).
+  const periodic = readFileSync("deploy/pm2-periodic.sh", "utf8"), deploySh = readFileSync("deploy/deploy.sh", "utf8"), autoSh = readFileSync("deploy/auto-deploy.sh", "utf8");
+  const starts = periodic.split("\n").filter((l) => /\bpm2(_clean)? start\b/.test(l) && !l.trim().startsWith("#"));
+  check("pm2: aplicațiile periodice se pornesc cu un mediu curat (nu moștenesc orarul lui -autodeploy) și orarele se verifică și fără deploy",
+    /pm2_clean\(\) \{ env -i /.test(periodic) && starts.length >= 2 && starts.every((l) => l.includes("pm2_clean start")) && !/^\s*pm2 start /m.test(deploySh)
+    && /bash deploy\/pm2-periodic\.sh/.test(deploySh) && /bash deploy\/pm2-periodic\.sh/.test(autoSh), starts.join(" | "));
 }
 
 /* ───────── 6) hartă: proiecție, grupare în bule, linkuri ───────── */

@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import type { DevGateway } from "@/lib/services/gateways";
 
 /**
- * „Trimite date către”: antenele (gateway-uri LoRaWAN) care au auzit contorul, cu săgeată de la contor spre fiecare antenă (cea cu semnalul cel mai bun = principală).
+ * „Trimite date către”: antenele (gateway-uri LoRaWAN) care au auzit contorul, cu săgeată de la contor spre fiecare antenă (cea cu semnalul cel mai bun = principală),
+ * în ordinea ultimului mesaj primit de antenă (cele mai recente întâi).
  * Datele vin din mesajele primite direct prin integrare (/api/integration/gateways?device=…); un contor care nu a trimis încă prin integrare nu are antene cunoscute.
  */
 const nf = new Intl.NumberFormat("ro-RO");
@@ -29,7 +30,8 @@ export default function MeterAntennas({ id, name }: { id: string; name: string }
     return () => ac.abort();
   }, [id]);
 
-  const list = res && res.id === id ? res.list : null;
+  // cele mai recente întâi (ultimul mesaj primit de antenă, descrescător); la aceeași oră, semnalul mai bun întâi
+  const list = res && res.id === id ? [...res.list].sort((a, b) => (b.last || 0) - (a.last || 0) || (b.rssi ?? -999) - (a.rssi ?? -999)) : null;
   return (
     <section aria-label="Antene">
       <h3>Trimite date către antene{list ? ` (${list.length})` : ""}</h3>
