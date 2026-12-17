@@ -185,7 +185,8 @@ export default function GatewayLayer({ map, enabled, meterId, meterName, meterLa
   }, [enabled, basic, sel, qs]);
 
   /* antenele contorului ales: cu filtrul pornit rămân doar cele aflate în rază și care l-au auzit în perioadă */
-  const devList = useMemo(() => (dev ? (gf.on ? dev.list.filter((g) => passes(gf.q, g.km, g.last)) : dev.list) : []), [dev, gf.on, gf.q]);
+  // cele mai recente întâi (ultimul mesaj primit de antenă, descrescător), ca în fereastra contorului; la aceeași oră, semnalul mai bun întâi
+  const devList = useMemo(() => (dev ? (gf.on ? dev.list.filter((g) => passes(gf.q, g.km, g.last)) : [...dev.list]).sort((x, y) => (y.last || 0) - (x.last || 0) || (y.rssi ?? -999) - (x.rssi ?? -999)) : []), [dev, gf.on, gf.q]);
   useEffect(() => {
     if (!meterId || !enabled || basic) return;
     const ac = new AbortController();

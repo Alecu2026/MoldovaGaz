@@ -1053,6 +1053,9 @@ button.badge-btn:hover {
 /* coloana din dreapta sus a hărții: cardul contorului + panoul cu antenele lui, unul sub altul; fiecare se strânge / se deschide fără să deselecteze contorul */
 .map-side { position: absolute; right: 10px; top: 10px; z-index: 720; width: min(380px, calc(100% - 20px)); max-height: calc(100% - 36px); overflow: auto; display: flex; flex-direction: column; gap: 8px; pointer-events: none; overscroll-behavior: contain; }
 .map-side > * { pointer-events: auto; }
+/* cu un card deschis, coloana însăși primește atingerile: pe iPhone (Safari) un container cu pointer-events: none NU se poate derula cu degetul, deci lista lungă de antene
+   nu se vedea până jos. Cu toate cardurile strânse la pictogramă rămâne «transparentă» și harta de sub ea se poate trage. */
+.map-side:has(> .map-popup:not(.map-card-bar), > .gw-panel:not(.map-card-bar)) { pointer-events: auto; -webkit-overflow-scrolling: touch; }
 .map-side .map-popup, .map-side .gw-panel { position: static; width: auto; max-height: none; bottom: auto; top: auto; right: auto; overflow: visible; flex: none; }
 .map-fold { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .map-fold-t { display: grid; min-width: 0; }
